@@ -166,22 +166,26 @@ internal static partial class Program
     // Empty or partially failed scans keep the last valid rows instead of clearing them.
     static Task TestEmptyAndPartialResponsesPreserveValidRowsAsync()
     {
-        var previous = new[] { (Id: 1, Price: 95, Fresh: true), (Id: 2, Price: 65, Fresh: true) };
+        var previous = new (int Id, int Price, bool Fresh)[]
+            { (1, 95, true), (2, 65, true) };
 
         // A wholly failed request returns nothing: fresh rows survive.
-        var kept = KeyedSnapshotReconciler.MergeFresh(previous, Array.Empty<(int, int, bool)>(),
+        var kept = KeyedSnapshotReconciler.MergeFresh(previous,
+            Array.Empty<(int Id, int Price, bool Fresh)>(),
             x => x.Id, Array.Empty<int>(), x => x.Fresh);
         AssertEqual(2, kept.Length);
 
         // Stale rows are not resurrected by an empty scan.
         var stale = KeyedSnapshotReconciler.MergeFresh(
-            new[] { (Id: 3, Price: 95, Fresh: false) }, Array.Empty<(int, int, bool)>(),
+            new (int Id, int Price, bool Fresh)[] { (3, 95, false) },
+            Array.Empty<(int Id, int Price, bool Fresh)>(),
             x => x.Id, Array.Empty<int>(), x => x.Fresh);
         AssertEqual(0, stale.Length);
 
         // A confirmed invalidation beats a retained row, and a new row wins by key.
         var merged = KeyedSnapshotReconciler.MergeFresh(previous,
-            new[] { (Id: 1, Price: 249, Fresh: true) }, x => x.Id, new[] { 2 }, x => x.Fresh);
+            new (int Id, int Price, bool Fresh)[] { (1, 249, true) },
+            x => x.Id, new[] { 2 }, x => x.Fresh);
         AssertEqual(1, merged.Length);
         AssertEqual(249, merged[0].Price);
 
@@ -207,21 +211,24 @@ internal static partial class Program
         };
 
         for (var pass = 0; pass < 25; pass++)
-            KeyedSnapshotReconciler.Apply(rows, new[] { (1, 95), (2, 65), (3, 55) }, x => x.Id);
+            KeyedSnapshotReconciler.Apply(rows,
+                new (int Id, int Price)[] { (1, 95), (2, 65), (3, 55) }, x => x.Id);
 
         AssertEqual(3, rows.Count);
         AssertEqual(0, resets);
         AssertTrue(!everEmpty);
 
         // A sold-out or now-overpriced row is removed; a surviving row keeps its place.
-        KeyedSnapshotReconciler.Apply(rows, new[] { (1, 95), (3, 150) }, x => x.Id);
+        KeyedSnapshotReconciler.Apply(rows,
+            new (int Id, int Price)[] { (1, 95), (3, 150) }, x => x.Id);
         AssertEqual(2, rows.Count);
         AssertEqual(1, rows[0].Id);
         AssertEqual(0, resets);
         AssertTrue(!everEmpty);
 
         // Duplicate identities in one payload collapse instead of rendering twice.
-        KeyedSnapshotReconciler.Apply(rows, new[] { (1, 95), (1, 95), (1, 150) }, x => x.Id);
+        KeyedSnapshotReconciler.Apply(rows,
+            new (int Id, int Price)[] { (1, 95), (1, 95), (1, 150) }, x => x.Id);
         AssertEqual(1, rows.Count);
         AssertEqual(95, rows[0].Price);
         return Task.CompletedTask;
