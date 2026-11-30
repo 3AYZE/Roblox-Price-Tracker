@@ -148,7 +148,18 @@ internal static partial class Program
             ("Permanent EXE version and SHA-256 verification", TestSingleExeReleaseIntegrityAsync),
             ("Scan diagnostics records success, failure and cancellation", TestScanDiagnosticsOutcomesAsync),
             ("Crash diagnostics redacts secrets and closes clean sessions", TestCrashDiagnosticsSessionAndRedactionAsync),
-            ("Crash diagnostics flags abnormal previous session", TestCrashDiagnosticsAbnormalTerminationAsync)
+            ("Crash diagnostics flags abnormal previous session", TestCrashDiagnosticsAbnormalTerminationAsync),
+            ("Creator 95 to 150 and 95 to 249 repricing is never a buying price", TestBuyingPriceRejectsCreatorRepricingAsync),
+            ("Buying ceilings follow the category, not one universal limit", TestCategoryCeilingsAreCategorySpecificAsync),
+            ("Low stock needs most of the original supply sold", TestLowStockRequiresMajoritySellThroughAsync),
+            ("Missing, sold-out and mismatched stock stays unknown", TestUnavailableMarketplaceDataStaysUnknownAsync),
+            ("Scanner age window excludes editions older than one year", TestScannerAgeWindowAsync),
+            ("Empty and partial scans preserve valid rows", TestEmptyAndPartialResponsesPreserveValidRowsAsync),
+            ("Repeated refreshes stay idempotent without clearing the list", TestRepeatedRefreshesAreIdempotentAsync),
+            ("Duplicate items and categories stay deduplicated and fair", TestDuplicateAndCategorySelectionAsync),
+            ("Marketplace requests split past the 40-ID endpoint limit", TestMarketplaceBatchSplitsBeyondEndpointLimitAsync),
+            ("Marketplace batches stop at the rate-limit cooldown", TestMarketplaceBatchStopsAtRateLimitAsync),
+            ("Momentum rotation reaches candidates beyond the first page", TestMomentumRotationReachesTailCandidatesAsync)
         };
 
         var failed = 0;

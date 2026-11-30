@@ -58,7 +58,7 @@ public static class UgcDiscoverySelectionPolicy
         // Keep the strongest 32 discovery IDs and rotate the remaining
         // momentum tail on new scans; otherwise a popular but overpriced item
         // can occupy the same hydration slot indefinitely. No new requests.
-        var momentumOrder = RotateMomentumTail(rankedMomentumIds, rotation);
+        var momentumOrder = RotateMomentumTail(rankedMomentumIds, rotation, capacity);
 
         // Give distinct known accessory types first access to the same ID budget.
         // Search type is a discovery hint; hydration and Marketplace still verify stock.
@@ -131,12 +131,20 @@ public static class UgcDiscoverySelectionPolicy
         return selected;
     }
 
-    private static IReadOnlyList<long> RotateMomentumTail(IReadOnlyList<long> ranked, long rotation)
+    private static IReadOnlyList<long> RotateMomentumTail(
+        IReadOnlyList<long> ranked, long rotation, int capacity)
     {
         const int stablePrefix = 32;
         if (rotation == 0 || ranked.Count <= stablePrefix) return ranked;
         var tail = ranked.Skip(stablePrefix).ToArray();
-        var offset = (int)(((rotation % tail.Length) * 32L) % tail.Length);
+        // Advance the tail by the number of tail IDs one scan actually consumes.
+        // A fixed stride that shares a factor with the tail length (or a tail no
+        // longer than the prefix) revisits the same offsets on every scan, which
+        // pins the same popular-but-ineligible items in the hydration budget.
+        var consumed = Math.Max(1, capacity - stablePrefix);
+        var stride = consumed % tail.Length;
+        if (stride == 0) stride = 1;
+        var offset = (int)((rotation * (long)stride) % tail.Length);
         if (offset < 0) offset += tail.Length;
         return ranked.Take(stablePrefix).Concat(tail.Skip(offset))
             .Concat(tail.Take(offset)).ToArray();

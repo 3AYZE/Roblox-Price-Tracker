@@ -1,5 +1,11 @@
 # Roblox Price Tracker changelog
 
+## v0.15.9 — Complete marketplace answers and fairer scan rotation
+- **Marketplace batches:** A collectible request larger than the endpoint's 40-ID limit was silently truncated, so IDs past the fortieth had no stock row at all. Requests are now split into bounded, sequentially paced batches and every requested ID gets an explicit answer (verified row, or an unverified row explaining why). A rate-limit cooldown skips the remaining batches instead of fanning out requests.
+- **Discovery rotation:** The momentum tail rotated with a fixed stride that collapsed whenever it shared a factor with the tail length, so later scans kept hydrating the same popular-ineligible items while the tail was never reached. The stride now advances by the IDs one scan actually consumes, with a single-step fallback.
+- **Regression tests:** Added deterministic coverage for a 95 → 150 and 95 → 249 creator repricing, category-specific ceilings (hat, hair, face, back, emote) and unsupported categories, small editions below 50% sell-through, half-sold stock at an acceptable price, sold-out and mismatched stock, unavailable price display, the one-year age window, empty and partially failed scans, 25 consecutive refreshes, duplicate IDs and cross-category selection, 90-ID marketplace batching, cooldown propagation across batches, and momentum coverage of the full ranked set.
+- No change to saved data, update channel, scoring rules or the single-EXE updater.
+
 ## v0.15.7 — Broader UGC discovery and Official Limited resale-data recovery
 - **UGC Limiteds:** Default price screen is now ≤500 R$, adjustable to 1,000/2,500/5,000 R$ or Any. This is a buyer budget filter, not an official dynamic floor or a manipulation verdict.
 - **UGC discovery:** Add a single recent-community discovery page and reserve distinct ID slots across existing feeds, recent candidates and verified emote types while retaining the 120-ID per-scan hydration cap. Marketplace-verified positive original stock is still mandatory for active UGC results.

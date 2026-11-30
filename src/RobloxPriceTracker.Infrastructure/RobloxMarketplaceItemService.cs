@@ -44,6 +44,7 @@ public sealed class RobloxMarketplaceItemService
     private static readonly Uri Endpoint = new("https://apis.roblox.com/marketplace-items/v1/items/details");
     private const int MaxBatchSize = 40;
     private const int MaxAttempts = 2;
+    private static readonly TimeSpan InterBatchDelay = TimeSpan.FromMilliseconds(250);
 
     private readonly HttpClient _httpClient;
     private readonly AppLogger _logger;
@@ -62,15 +63,50 @@ public sealed class RobloxMarketplaceItemService
         IEnumerable<string> collectibleItemIds,
         CancellationToken cancellationToken = default)
     {
+        // Every requested ID must be answered. The endpoint accepts a bounded
+        // batch, so a caller that passes more than MaxBatchSize is split across
+        // sequential requests instead of silently losing the tail of its list.
         var ids = collectibleItemIds
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Select(x => x.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(MaxBatchSize)
             .ToArray();
         if (ids.Length == 0)
             return new Dictionary<string, RobloxMarketplaceItemData>(StringComparer.OrdinalIgnoreCase);
 
+        if (ids.Length <= MaxBatchSize)
+            return await GetBatchAsync(ids, cancellationToken).ConfigureAwait(false);
+
+        var combined = new Dictionary<string, RobloxMarketplaceItemData>(StringComparer.OrdinalIgnoreCase);
+        for (var offset = 0; offset < ids.Length; offset += MaxBatchSize)
+        {
+            if (offset > 0 &&
+                Interlocked.Read(ref _cooldownUntilUtcTicks) > DateTimeOffset.UtcNow.UtcTicks)
+            {
+                // A 429 cooldown covers the whole service: report the rest as
+                // unverified instead of fanning out more requests.
+                foreach (var id in ids.Skip(offset))
+                    combined[id] = new RobloxMarketplaceItemData(0, id, false, null, null, null,
+                        null, null, false, null, null, null, "Marketplace HTTP 429 cooldown active.");
+                break;
+            }
+
+            var length = Math.Min(MaxBatchSize, ids.Length - offset);
+            var chunk = new string[length];
+            Array.Copy(ids, offset, chunk, 0, length);
+            foreach (var pair in await GetBatchAsync(chunk, cancellationToken).ConfigureAwait(false))
+                combined[pair.Key] = pair.Value;
+
+            if (offset + MaxBatchSize < ids.Length)
+                await Task.Delay(InterBatchDelay, cancellationToken).ConfigureAwait(false);
+        }
+
+        return combined;
+    }
+
+    private async Task<IReadOnlyDictionary<string, RobloxMarketplaceItemData>> GetBatchAsync(
+        string[] ids, CancellationToken cancellationToken)
+    {
         var now = DateTimeOffset.UtcNow;
         var result = new Dictionary<string, RobloxMarketplaceItemData>(StringComparer.OrdinalIgnoreCase);
         var missing = new List<string>();
