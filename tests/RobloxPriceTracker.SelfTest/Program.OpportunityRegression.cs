@@ -83,8 +83,9 @@ internal static partial class Program
         AssertTrue(!UgcActiveStockPolicy.HasMinimumSellThrough(true, 10, 10));
         AssertTrue(!UgcActiveStockPolicy.HasMinimumSellThrough(true, 9, 10));
         AssertTrue(!UgcActiveStockPolicy.HasMinimumSellThrough(true, 6, 10));
-        AssertTrue(!UgcActiveStockPolicy.HasMinimumSellThrough(true, 1, 3));
+        AssertTrue(!UgcActiveStockPolicy.HasMinimumSellThrough(true, 2, 3)); // one of three sold
         // At least half the verified supply sold, with an acceptable price.
+        AssertTrue(UgcActiveStockPolicy.HasMinimumSellThrough(true, 1, 3)); // two of three sold
         AssertTrue(UgcActiveStockPolicy.HasMinimumSellThrough(true, 5, 10));
         AssertTrue(UgcActiveStockPolicy.HasMinimumSellThrough(true, 37, 75));
         var affordable = UgcCategoryBuyingPricePolicy.IsLiveScannerListing(
