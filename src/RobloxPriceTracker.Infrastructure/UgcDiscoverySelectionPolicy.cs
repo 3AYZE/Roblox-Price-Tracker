@@ -27,7 +27,7 @@ public static class UgcDiscoverySelectionPolicy
     {
         var normalized = rotation < 0 ? 0 : rotation;
         var pair = normalized / 3;
-        return (pair, normalized % 3 switch
+        return (pair, (normalized % 3) switch
         {
             0 => (int)(pair % 4),
             1 => 4,
