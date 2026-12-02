@@ -145,6 +145,7 @@ public sealed class RobloxOfficialLimitedMarketService
             {
                 var feedIndex = (startFeed + feedOffset) % DiscoveryQueries.Length;
                 string? cursor = _nextPage[feedIndex];
+                if (!string.IsNullOrWhiteSpace(cursor)) discoveryComplete = false;
                 for (var page = 0; page < PagesPerFeed && discovered.Count < MaxDiscoveredItems; page++)
                 {
                     try
@@ -182,8 +183,8 @@ public sealed class RobloxOfficialLimitedMarketService
                         if (discovered.Values.Any(x => x.FloorPrice is > 0))
                         {
                             yieldForEnrichment = true;
-                            discoveryComplete = feedOffset == DiscoveryQueries.Length - 1 &&
-                                string.IsNullOrWhiteSpace(cursor) && startFeed == 0;
+                            discoveryComplete &= feedOffset == DiscoveryQueries.Length - 1 &&
+                                string.IsNullOrWhiteSpace(cursor);
                             if (!discoveryComplete)
                                 warning ??= "Progressive discovery; more catalog pages will be checked on subsequent scans.";
                             break;
@@ -206,6 +207,9 @@ public sealed class RobloxOfficialLimitedMarketService
                     {
                         discoveryComplete = false;
                         warning ??= "Some official Limited discovery pages could not be refreshed.";
+                        // Expired/invalid cursor must not pin this feed forever.
+                        if (ex is HttpRequestException { StatusCode: HttpStatusCode.BadRequest })
+                            _nextPage[feedIndex] = null;
                         _logger.Info($"Official Limited discovery feed {feedIndex + 1} page {page + 1} stopped: {ex.Message}");
                         break;
                     }

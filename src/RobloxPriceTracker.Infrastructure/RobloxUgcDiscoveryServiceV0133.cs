@@ -143,7 +143,8 @@ public sealed class RobloxUgcDiscoveryService
 
     private static IReadOnlyList<DiscoveryFeed> BuildDiscoveryFeeds(long rotation)
     {
-        var feeds = DiscoveryFeeds.Concat(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(rotation)
+        var (pairRotation, offset) = UgcDiscoverySelectionPolicy.LeadingFeed(rotation);
+        var feeds = DiscoveryFeeds.Concat(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(pairRotation)
             .Select(keyword => new DiscoveryFeed(
                 "category-" + keyword.ToLowerInvariant().Replace(' ', '-'),
                 new Uri("https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&SortType=3&Keyword=" +
@@ -152,8 +153,6 @@ public sealed class RobloxUgcDiscoveryService
                 ReserveEmotes: keyword == "Emote"))).ToArray();
         // Rotate the leading feed as well as the selected IDs. Even if every
         // scan is cut short by throttling, categories get an opportunity.
-        var offset = (int)(rotation % feeds.Length);
-        if (offset < 0) offset += feeds.Length;
         return feeds.Skip(offset).Concat(feeds.Take(offset)).ToArray();
     }
 

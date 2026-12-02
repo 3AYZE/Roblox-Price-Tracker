@@ -223,8 +223,9 @@ public partial class MainWindow
             _liveDropStatus.Text = _officialLastRefreshUtc is { } last
                 ? $"Roblox-published Limiteds · Updated {last.ToLocalTime():h:mm tt} · " +
                   $"{_officialRows.Count:N0} items · " +
-                  $"RAP {_officialRows.Count(x => x.Rap is > 0):N0} · " +
-                  $"7D {_officialRows.Count(x => x.HasRecentSalesCoverage):N0} verified"
+                  $"RAP {_officialRows.Count(x => !x.IsStale && x.Rap is > 0):N0} · " +
+                  $"7D {_officialRows.Count(x => !x.IsStale && x.HasRecentSalesCoverage):N0} verified" +
+                  (_officialRows.Any(x => x.IsStale) ? $" · {_officialRows.Count(x => x.IsStale):N0} stale" : "")
                 : "Roblox-published Limiteds · Refresh to load resale prices, RAP and sales";
         }
         else
@@ -636,7 +637,8 @@ public partial class MainWindow
             (old, next) => ReferenceEquals(old.Ugc, next.Ugc) &&
                            ReferenceEquals(old.Official, next.Official) &&
                            ReferenceEquals(old.Bundle, next.Bundle) &&
-                           old.ThumbnailUrl == next.ThumbnailUrl);
+                           old.ThumbnailUrl == next.ThumbnailUrl &&
+                           old.Status == next.Status && old.IsOpportunity == next.IsOpportunity);
         UpdateLiveDropVisibleRows();
         if (_liveDropGrid is not null)
         {
@@ -702,9 +704,10 @@ public partial class MainWindow
         ResaleAsk = item.FloorText,
         Score = item.IsEnriched ? item.HuntText : "—",
         Status = item.IsHuntCandidate ? "OPPORTUNITY" : item.Status,
-        Evidence = item.IsEnriched
-            ? $"Resale floor {item.FloorText} · RAP {item.RapText} · 7d sales {item.Sales7dText}"
-            : "Resale data incomplete",
+        Evidence = item.IsStale ? "Previous observation · stale; not a current deal"
+            : item.IsEnriched
+                ? $"Resale floor {item.FloorText} · RAP {item.RapText} · 7d sales {item.Sales7dText}"
+                : "Resale data incomplete",
         Explanation = item.ReasonText,
         RobloxUrl = $"https://www.roblox.com/catalog/{item.AssetId}",
         Official = item,
@@ -763,9 +766,9 @@ public partial class MainWindow
         {
             return filter switch
             {
-                "Below RAP" => row.Official?.DiscountPct is > 0,
-                "High liquidity" => row.Official?.Sales7d is >= 14,
-                "Price drops" => row.Official?.FloorChangePct is <= -0.10,
+                "Below RAP" => row.Official is { IsStale: false, DiscountPct: > 0 },
+                "High liquidity" => row.Official is { IsStale: false, HasRecentSalesCoverage: true, Sales7d: >= 14 },
+                "Price drops" => row.Official is { IsStale: false, FloorChangePct: <= -0.10 },
                 _ => true
             };
         }

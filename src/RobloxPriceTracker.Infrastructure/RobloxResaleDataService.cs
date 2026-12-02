@@ -346,13 +346,15 @@ public sealed class RobloxResaleDataService
             {
                 var now = DateTimeOffset.UtcNow;
                 var retry = response.Headers.RetryAfter;
-                var requested = retry?.Date ?? (retry?.Delta is { } delta ? now + delta : now.AddMinutes(5));
+                var requested = retry?.Date ?? (retry?.Delta is { } delta && delta > TimeSpan.Zero
+                    ? (delta >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now.Add(delta))
+                    : now.AddMinutes(5));
                 return unavailable with
                 {
                     RateLimited = true,
                     RetryAfterUtc = requested < now.AddSeconds(30)
                         ? now.AddSeconds(30)
-                        : requested > now.AddMinutes(30) ? now.AddMinutes(30) : requested
+                        : requested
                 };
             }
             return unavailable;

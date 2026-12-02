@@ -15,7 +15,9 @@ internal static partial class Program
         var verifiedSources = 0;
         try
         {
-            foreach (var source in new[] { "UGC", "Official" })
+            // Exercise Official first on this run; the previous live check
+            // consumed catalog quota in UGC before Official got its first page.
+            foreach (var source in new[] { "Official", "UGC" })
             {
                 using var handler = new ProbeRequestCounter();
                 using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };

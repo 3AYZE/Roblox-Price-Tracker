@@ -20,6 +20,21 @@ public static class UgcDiscoverySelectionPolicy
         ["Hair", "Hat", "Face", "Neck", "Shoulder", "Back", "Front", "Waist",
          "Emote", "Jacket", "Shirt", "Pants", "Sweater", "Dress", "Shoes", "Emissive", "PBR", "Accessory"];
 
+    // A three-pass cycle gives one broad feed and both members of a
+    // category pair first place. Every category eventually leads even when
+    // throttling prevents the scanner from reaching later feeds.
+    public static (long CategoryPairRotation, int LeadingFeedIndex) LeadingFeed(long rotation)
+    {
+        var normalized = rotation < 0 ? 0 : rotation;
+        var pair = normalized / 3;
+        return (pair, normalized % 3 switch
+        {
+            0 => (int)(pair % 4),
+            1 => 4,
+            _ => 5
+        });
+    }
+
     public static IReadOnlyList<string> CategoryKeywordsForScan(long rotation)
     {
         var pairs = CategoryKeywords.Length / 2;

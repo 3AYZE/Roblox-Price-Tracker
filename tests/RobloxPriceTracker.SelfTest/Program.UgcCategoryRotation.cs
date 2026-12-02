@@ -17,6 +17,16 @@ internal static partial class Program
             .SequenceEqual(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(9)));
         AssertTrue(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(8)
             .SequenceEqual(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(-1)));
+        var leadingKeywords = new HashSet<string>();
+        var leadingBroadFeeds = new HashSet<int>();
+        for (var i = 0; i < 27; i++)
+        {
+            var (pair, leader) = UgcDiscoverySelectionPolicy.LeadingFeed(i);
+            if (leader < 4) leadingBroadFeeds.Add(leader);
+            else leadingKeywords.Add(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(pair)[leader - 4]);
+        }
+        AssertEqual(4, leadingBroadFeeds.Count);
+        AssertEqual(18, leadingKeywords.Count);
         return Task.CompletedTask;
     }
 
