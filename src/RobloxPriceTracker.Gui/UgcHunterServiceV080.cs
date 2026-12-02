@@ -66,7 +66,8 @@ public sealed class UgcHunterService
                     await using var stream = File.OpenRead(_historyPath);
                     var persisted = await JsonSerializer.DeserializeAsync<List<UgcHunterObservation>>(stream, cancellationToken: cancellationToken).ConfigureAwait(false)
                         ?? new List<UgcHunterObservation>();
-                    foreach (var group in persisted.GroupBy(x => x.AssetId))
+                    var cutoff = DateTimeOffset.UtcNow.AddHours(-24);
+                    foreach (var group in persisted.Where(x => x.ObservedAtUtc >= cutoff).GroupBy(x => x.AssetId))
                         _history[group.Key] = group.OrderBy(x => x.ObservedAtUtc).TakeLast(360).ToList();
                 }
                 catch (Exception ex)
@@ -107,6 +108,10 @@ public sealed class UgcHunterService
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Rotating discovery leaves many assets unseen for days. Prune the
+            // entire short-term velocity store, not just this scan's assets.
+            // The separate durable creator-price ledger is never pruned here.
+            RollingObservationRetention.Prune(_history, now.AddHours(-24), static x => x.ObservedAtUtc);
             foreach (var candidate in raw)
             {
                 if (!_history.TryGetValue(candidate.AssetId, out var observations))

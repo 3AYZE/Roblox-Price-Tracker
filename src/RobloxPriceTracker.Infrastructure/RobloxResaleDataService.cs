@@ -59,6 +59,9 @@ public sealed class RobloxResaleDataService
     private readonly ConcurrentDictionary<long, CacheEntry> _cache = new();
     private readonly ConcurrentDictionary<string, CacheEntry> _modernCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<long, CacheEntry> _legacyOnlyCache = new();
+    private readonly ExpiringCacheMaintenance _cacheMaintenance = new();
+    private readonly ExpiringCacheMaintenance _modernCacheMaintenance = new();
+    private readonly ExpiringCacheMaintenance _legacyCacheMaintenance = new();
     private string? _anonymousCsrfToken;
     private long _cooldownUntilUtcTicks;
 
@@ -132,6 +135,7 @@ public sealed class RobloxResaleDataService
         long assetId, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
+        _legacyCacheMaintenance.Sweep(_legacyOnlyCache, now, static x => x.ExpiresAtUtc);
         if (_legacyOnlyCache.TryGetValue(assetId, out var cached) && cached.ExpiresAtUtc > now)
             return cached.Data;
 
@@ -174,6 +178,7 @@ public sealed class RobloxResaleDataService
         }
 
         var now = DateTimeOffset.UtcNow;
+        _cacheMaintenance.Sweep(_cache, now, static x => x.ExpiresAtUtc);
         if (_cache.TryGetValue(assetId, out var cached) && cached.ExpiresAtUtc > now)
         {
             return cached.Data;
@@ -272,6 +277,7 @@ public sealed class RobloxResaleDataService
 
         var key = collectibleItemId.Trim();
         var now = DateTimeOffset.UtcNow;
+        _modernCacheMaintenance.Sweep(_modernCache, now, static x => x.ExpiresAtUtc);
         if (_modernCache.TryGetValue(key, out var cached) && cached.ExpiresAtUtc > now)
             return cached.Data;
 

@@ -6,8 +6,10 @@ using RobloxPriceTracker.Infrastructure;
 
 internal static partial class Program
 {
-    public static async Task<int> Main()
+    public static async Task<int> Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--live-market-probe")
+            return await RunLiveMarketProbeAsync();
         var tests = new (string Name, Func<Task> Run)[]
         {
             ("Catalog parser uses lowestPrice", TestCatalogParserAvailableAsync),
@@ -159,7 +161,9 @@ internal static partial class Program
             ("Duplicate items and categories stay deduplicated and fair", TestDuplicateAndCategorySelectionAsync),
             ("Marketplace requests split past the 40-ID endpoint limit", TestMarketplaceBatchSplitsBeyondEndpointLimitAsync),
             ("Marketplace batches stop at the rate-limit cooldown", TestMarketplaceBatchStopsAtRateLimitAsync),
-            ("Momentum rotation reaches candidates beyond the first page", TestMomentumRotationReachesTailCandidatesAsync)
+            ("Momentum rotation reaches candidates beyond the first page", TestMomentumRotationReachesTailCandidatesAsync),
+            ("Expired cache cleanup retains fresh and concurrently replaced values", TestExpiredCacheMaintenanceAsync),
+            ("Rolling history prunes unseen assets without touching current observations", TestRollingObservationRetentionAsync)
         };
 
         var failed = 0;

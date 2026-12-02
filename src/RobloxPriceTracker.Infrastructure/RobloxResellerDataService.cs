@@ -28,6 +28,7 @@ public sealed class RobloxResellerDataService
     private readonly AppLogger _logger;
     private readonly SemaphoreSlim _requestGate = new(3, 3);
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.Ordinal);
+    private readonly ExpiringCacheMaintenance _cacheMaintenance = new();
 
     public RobloxResellerDataService(HttpClient httpClient, AppLogger logger)
     {
@@ -45,6 +46,7 @@ public sealed class RobloxResellerDataService
 
         var key = collectibleItemId.Trim();
         var now = DateTimeOffset.UtcNow;
+        _cacheMaintenance.Sweep(_cache, now, static x => x.ExpiresAtUtc);
         if (_cache.TryGetValue(key, out var cached) && cached.ExpiresAtUtc > now)
             return cached.Data;
 

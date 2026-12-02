@@ -41,3 +41,16 @@ jobs:
           path: dist/RobloxPriceTracker.exe
           if-no-files-found: error
           retention-days: 14
+
+  live-market:
+    name: Bounded live Roblox market probe
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 9.0.x
+      - name: Probe anonymous production services (isolated)
+        shell: pwsh
+        run: dotnet run --project tests/RobloxPriceTracker.SelfTest/RobloxPriceTracker.SelfTest.csproj -c Release -- --live-market-probe
