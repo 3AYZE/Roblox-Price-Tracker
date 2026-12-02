@@ -131,6 +131,8 @@ internal static partial class Program
             ("Official Limited parser keeps Roblox-published Limiteds", TestOfficialLimitedParserKeepsRobloxLimitedsAsync),
             ("Official discovery failure retains previous valid market rows", TestOfficialDiscoveryFailurePreservesRowsAsync),
             ("Official discovery stops on HTTP 429 and honors cooldown across refreshes", TestOfficialDiscoveryRateLimitStopsAsync),
+            ("Official progressive discovery reserves resale coverage before more search pages", TestOfficialProgressiveEnrichmentAsync),
+            ("UGC search cooldown suppresses repeated throttled discovery", TestUgcDiscoveryCooldownAsync),
             ("Official Hunt ranks liquid discounts", TestOfficialHuntRanksLiquidDiscountAsync),
             ("Official Hunt rejects illiquid fake discounts", TestOfficialHuntRejectsFakeDeepDiscountWithoutLiquidityAsync),
             ("Official Hunt detects price drops", TestOfficialHuntDetectsPriceDropAsync),

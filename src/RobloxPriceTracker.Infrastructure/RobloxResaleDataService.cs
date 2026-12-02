@@ -104,7 +104,8 @@ public sealed class RobloxResaleDataService
     }
 
     public async Task<RobloxResaleMarketData> GetKnownCollectibleAsync(
-        long assetId, string? collectibleItemId, CancellationToken cancellationToken = default)
+        long assetId, string? collectibleItemId, CancellationToken cancellationToken = default,
+        bool requireCompleteSales = false)
     {
         if (assetId <= 0 || !Guid.TryParse(collectibleItemId, out var parsedId))
             return await GetAsync(assetId, cancellationToken).ConfigureAwait(false);
@@ -113,7 +114,9 @@ public sealed class RobloxResaleDataService
         var modern = await GetModernAsync(assetId, knownId, cancellationToken).ConfigureAwait(false);
         // An independently verified RAP is useful even when Roblox has no
         // current sale buckets. Never request another endpoint just to fill 7d.
-        if (modern.RateLimited || modern.RecentAveragePrice is > 0)
+        if (modern.RateLimited || (modern.RecentAveragePrice is > 0 &&
+            (!requireCompleteSales || OfficialResaleCoveragePolicy.CompletedDailyVolume(
+                modern.VolumeDataPoints, 7, DateTimeOffset.UtcNow).HasValue)))
             return modern;
 
         // With a known GUID, only legacy RAP may add useful independent

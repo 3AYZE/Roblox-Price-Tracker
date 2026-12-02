@@ -477,11 +477,24 @@ public partial class MainWindow
             }
 
             var selectedAsset = (_huntGrid?.SelectedItem as OfficialLimitedRow)?.AssetId;
-            _officialRows.Clear();
-            foreach (var item in scan.Items)
-                _officialRows.Add(new OfficialLimitedRow(item, null));
+            var previous = _officialRows.ToDictionary(x => x.AssetId);
+            var incoming = scan.Items.Select(item => new OfficialLimitedRow(item,
+                previous.TryGetValue(item.AssetId, out var old) ? old.ThumbnailUrl : null)).ToList();
+            if (!scan.DiscoveryComplete)
+            {
+                var seen = incoming.Select(x => x.AssetId).ToHashSet();
+                foreach (var old in previous.Values.Where(x => !seen.Contains(x.AssetId)))
+                {
+                    // Omitted rows are not confirmed removed, but their old
+                    // floor and recommendation must never be treated as live.
+                    old.MarkStale();
+                    incoming.Add(old);
+                    if (incoming.Count >= 180) break;
+                }
+            }
+            KeyedSnapshotReconciler.Apply(_officialRows, incoming, x => x.AssetId);
 
-            if (scan.DiscoveryComplete)
+            if (scan.Items.Count > 0 || scan.DiscoveryComplete)
                 _officialLastRefreshUtc = scan.ObservedAtUtc;
             _officialMarketView?.Refresh();
             _officialHuntView?.Refresh();

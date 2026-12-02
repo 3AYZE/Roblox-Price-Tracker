@@ -82,7 +82,11 @@ public sealed class RobloxOfficialLimitedMarketService
 
     private const int PagesPerFeed = 3;
     private const int MaxDiscoveredItems = 180;
-    private const int MaxEnrichedItems = 36;
+    private const int MaxEnrichedItems = 12;
+    // Retain continuation tokens by feed. Start at the next feed each scan
+    // rather than repeatedly spending the entire allowance on the first feed.
+    private readonly string?[] _nextPage = new string?[DiscoveryQueries.Length];
+    private int _nextFeed;
     private DateTimeOffset _catalogRetryAtUtc;
     private static readonly TimeSpan InterRequestDelay = TimeSpan.FromMilliseconds(900);
 
@@ -133,10 +137,14 @@ public sealed class RobloxOfficialLimitedMarketService
             string? warning = null;
             var discoveryComplete = true;
             var rateLimited = false;
+            var yieldForEnrichment = false;
+            var startFeed = _nextFeed;
+            _nextFeed = (_nextFeed + 1) % DiscoveryQueries.Length;
 
-            for (var feedIndex = 0; feedIndex < DiscoveryQueries.Length && discovered.Count < MaxDiscoveredItems; feedIndex++)
+            for (var feedOffset = 0; feedOffset < DiscoveryQueries.Length && discovered.Count < MaxDiscoveredItems; feedOffset++)
             {
-                string? cursor = null;
+                var feedIndex = (startFeed + feedOffset) % DiscoveryQueries.Length;
+                string? cursor = _nextPage[feedIndex];
                 for (var page = 0; page < PagesPerFeed && discovered.Count < MaxDiscoveredItems; page++)
                 {
                     try
@@ -168,6 +176,18 @@ public sealed class RobloxOfficialLimitedMarketService
                         }
 
                         cursor = parsed.NextPageCursor;
+                        _nextPage[feedIndex] = cursor;
+                        // Do not let a second catalog request starve RAP and
+                        // sales enrichment after a successful priced page.
+                        if (discovered.Values.Any(x => x.FloorPrice is > 0))
+                        {
+                            yieldForEnrichment = true;
+                            discoveryComplete = feedOffset == DiscoveryQueries.Length - 1 &&
+                                string.IsNullOrWhiteSpace(cursor) && startFeed == 0;
+                            if (!discoveryComplete)
+                                warning ??= "Progressive discovery; more catalog pages will be checked on subsequent scans.";
+                            break;
+                        }
                         if (string.IsNullOrWhiteSpace(cursor)) break;
                         await Task.Delay(InterRequestDelay, cancellationToken).ConfigureAwait(false);
                     }
@@ -191,8 +211,8 @@ public sealed class RobloxOfficialLimitedMarketService
                     }
                 }
 
-                if (rateLimited) break;
-                if (feedIndex + 1 < DiscoveryQueries.Length && discovered.Count < MaxDiscoveredItems)
+                if (rateLimited || yieldForEnrichment) break;
+                if (feedOffset + 1 < DiscoveryQueries.Length && discovered.Count < MaxDiscoveredItems)
                     await Task.Delay(InterRequestDelay, cancellationToken).ConfigureAwait(false);
             }
 
@@ -236,17 +256,26 @@ public sealed class RobloxOfficialLimitedMarketService
                 try
                 {
                     var catalogById = catalogItems.ToDictionary(x => x.AssetId);
-                    var requests = selectedIds.Select(id => (
-                        AssetId: id, CollectibleItemId: catalogById[id].CollectibleItemId));
-                    resale = await _resaleDataService.GetManyKnownCollectiblesAsync(requests, cancellationToken).ConfigureAwait(false);
-                    var updatedAt = DateTimeOffset.UtcNow;
+                    var attempted = new Dictionary<long, RobloxResaleMarketData>();
+                    resale = attempted;
                     foreach (var id in selectedIds)
                     {
-                        _resaleAttemptedAt[id] = updatedAt;
-                        if (resale.TryGetValue(id, out var market) &&
-                            market.IsAvailable &&
+                        // Sequential bounded enrichment: a 429 stops further
+                        // requests immediately, rather than starting a burst.
+                        var market = await _resaleDataService.GetKnownCollectibleAsync(
+                            id, catalogById[id].CollectibleItemId, cancellationToken,
+                            requireCompleteSales: true).ConfigureAwait(false);
+                        attempted[id] = market;
+                        var updatedAt = DateTimeOffset.UtcNow;
+                        if (market.IsAvailable &&
                             !OfficialResaleCoveragePolicy.IsDemonstrablyStaleLegacy(market, updatedAt))
                             _recentResale[id] = (market, updatedAt);
+                        if (market.RateLimited)
+                        {
+                            warning = "Roblox resale enrichment rate-limited; remaining items will be checked later.";
+                            break;
+                        }
+                        _resaleAttemptedAt[id] = updatedAt;
                         // A transient unavailable or rate-limited response must not
                         // discard still-valid, previously verified market evidence.
                         // The normal 40-minute expiry below remains authoritative.
@@ -265,11 +294,12 @@ public sealed class RobloxOfficialLimitedMarketService
 
             var knownIds = catalogItems.Select(x => x.AssetId).ToHashSet();
             foreach (var id in _recentResale.Keys.ToArray())
-                if (!knownIds.Contains(id) ||
+                if ((discoveryComplete && !knownIds.Contains(id)) ||
                     observedAt - _recentResale[id].FetchedAt > OfficialResaleCoveragePolicy.MaximumCachedMarketAge)
                     _recentResale.Remove(id);
             foreach (var id in _resaleAttemptedAt.Keys.ToArray())
-                if (!knownIds.Contains(id))
+                if ((discoveryComplete && !knownIds.Contains(id)) ||
+                    observedAt - _resaleAttemptedAt[id] > TimeSpan.FromHours(2))
                     _resaleAttemptedAt.Remove(id);
 
             var result = new List<RobloxOfficialLimitedMarketItem>(catalogItems.Length);

@@ -141,14 +141,21 @@ public sealed class RobloxUgcDiscoveryService
             ReserveEmotes: true),
     ];
 
-    private static IReadOnlyList<DiscoveryFeed> BuildDiscoveryFeeds(long rotation) =>
-        DiscoveryFeeds.Concat(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(rotation)
+    private static IReadOnlyList<DiscoveryFeed> BuildDiscoveryFeeds(long rotation)
+    {
+        var feeds = DiscoveryFeeds.Concat(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(rotation)
             .Select(keyword => new DiscoveryFeed(
                 "category-" + keyword.ToLowerInvariant().Replace(' ', '-'),
                 new Uri("https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&SortType=3&Keyword=" +
                     Uri.EscapeDataString(keyword) + "&Limit=30"),
                 null, MaxPages: 1, Budget: 30, Weight: 0.65d,
                 ReserveEmotes: keyword == "Emote"))).ToArray();
+        // Rotate the leading feed as well as the selected IDs. Even if every
+        // scan is cut short by throttling, categories get an opportunity.
+        var offset = (int)(rotation % feeds.Length);
+        if (offset < 0) offset += feeds.Length;
+        return feeds.Skip(offset).Concat(feeds.Take(offset)).ToArray();
+    }
 
     private static readonly Uri DetailsEndpoint = new("https://catalog.roblox.com/v1/catalog/items/details");
 
@@ -172,6 +179,8 @@ public sealed class RobloxUgcDiscoveryService
     private DiscoveryIdSet? _cachedDiscovery;
     private long _categoryRotation;
     private DateTimeOffset _cachedDiscoveryExpiresAtUtc;
+    private DateTimeOffset _searchRetryAtUtc;
+    private DateTimeOffset _detailsRetryAtUtc;
     private string? _anonymousCsrfToken;
 
     public RobloxUgcDiscoveryService(HttpClient httpClient, AppLogger logger, bool expandDiscovery = true)
@@ -185,6 +194,8 @@ public sealed class RobloxUgcDiscoveryService
     public async Task<RobloxUgcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken = default)
     {
         var discovery = await GetDiscoveryIdsAsync(cancellationToken).ConfigureAwait(false);
+        if (DateTimeOffset.UtcNow < _detailsRetryAtUtc)
+            return new RobloxUgcDiscoveryResult([], discovery.Ids.Length, 0) { IsPartial = true };
         if (discovery.Ids.Length == 0)
         {
             _logger.Info("UGC Hunter discovery returned no UGC Collectible asset IDs.");
@@ -368,7 +379,11 @@ public sealed class RobloxUgcDiscoveryService
     private async Task<DiscoveryIdSet> GetDiscoveryIdsAsync(CancellationToken cancellationToken)
     {
         if (!_expandDiscovery)
+        {
+            if (DateTimeOffset.UtcNow < _searchRetryAtUtc)
+                return new DiscoveryIdSet([], 0, 0, true, true);
             return await DiscoverIdsFromFeedsAsync(DiscoveryFeeds.Take(1).ToArray(), cancellationToken).ConfigureAwait(false);
+        }
 
         var now = DateTimeOffset.UtcNow;
         if (_cachedDiscovery is { } cached && _cachedDiscoveryExpiresAtUtc > now)
@@ -381,13 +396,18 @@ public sealed class RobloxUgcDiscoveryService
             if (_cachedDiscovery is { } insideCached && _cachedDiscoveryExpiresAtUtc > now)
                 return insideCached with { FromCache = true };
 
+            if (now < _searchRetryAtUtc)
+                return new DiscoveryIdSet([], 0, 0, true, true);
             var rotation = _categoryRotation++;
             var refreshed = await DiscoverIdsFromFeedsAsync(BuildDiscoveryFeeds(rotation),
                 cancellationToken, rotation).ConfigureAwait(false);
-            if (!refreshed.IsPartial)
+            if (!refreshed.IsPartial || refreshed.Ids.Length > 0)
             {
                 _cachedDiscovery = refreshed with { FromCache = false };
-                _cachedDiscoveryExpiresAtUtc = DateTimeOffset.UtcNow + DiscoveryCacheDuration;
+                // Partial IDs are only discovery hints; all original stock
+                // still needs independent current Marketplace verification.
+                _cachedDiscoveryExpiresAtUtc = DateTimeOffset.UtcNow +
+                    (refreshed.IsPartial ? TimeSpan.FromMinutes(1) : DiscoveryCacheDuration);
             }
             return refreshed;
         }
@@ -585,7 +605,8 @@ public sealed class RobloxUgcDiscoveryService
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                var retryAfter = GetRetryAfter(response) ?? TimeSpan.FromSeconds(3);
+                var retryAfter = GetRetryAfter(response) ?? TimeSpan.FromMinutes(1);
+                _searchRetryAtUtc = RetryDeadline(retryAfter);
                 response.Dispose();
                 if (attempt + 1 < MaxRateLimitAttempts)
                 {
@@ -630,7 +651,8 @@ public sealed class RobloxUgcDiscoveryService
             var response = await SendDetailsWithCsrfHandshakeAsync(ids, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                var retryAfter = GetRetryAfter(response) ?? TimeSpan.FromSeconds(3);
+                var retryAfter = GetRetryAfter(response) ?? TimeSpan.FromMinutes(1);
+                _detailsRetryAtUtc = RetryDeadline(retryAfter);
                 response.Dispose();
                 if (attempt + 1 < MaxRateLimitAttempts)
                 {
@@ -754,6 +776,13 @@ public sealed class RobloxUgcDiscoveryService
             if (remaining > TimeSpan.Zero) return remaining;
         }
         return null;
+    }
+
+    private static DateTimeOffset RetryDeadline(TimeSpan delay)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (delay < TimeSpan.FromMinutes(1)) delay = TimeSpan.FromMinutes(1);
+        return delay >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now.Add(delay);
     }
 
     private static TimeSpan ClampRetryDelay(TimeSpan delay) =>
