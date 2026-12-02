@@ -130,6 +130,7 @@ internal static partial class Program
             ("Creator intelligence summarizes profitable track record", TestCreatorIntelligenceTrackRecordAsync),
             ("Official Limited parser keeps Roblox-published Limiteds", TestOfficialLimitedParserKeepsRobloxLimitedsAsync),
             ("Official discovery failure retains previous valid market rows", TestOfficialDiscoveryFailurePreservesRowsAsync),
+            ("Official discovery stops on HTTP 429 and honors cooldown across refreshes", TestOfficialDiscoveryRateLimitStopsAsync),
             ("Official Hunt ranks liquid discounts", TestOfficialHuntRanksLiquidDiscountAsync),
             ("Official Hunt rejects illiquid fake discounts", TestOfficialHuntRejectsFakeDeepDiscountWithoutLiquidityAsync),
             ("Official Hunt detects price drops", TestOfficialHuntDetectsPriceDropAsync),

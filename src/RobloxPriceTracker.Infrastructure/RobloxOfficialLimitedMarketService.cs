@@ -83,7 +83,7 @@ public sealed class RobloxOfficialLimitedMarketService
     private const int PagesPerFeed = 3;
     private const int MaxDiscoveredItems = 180;
     private const int MaxEnrichedItems = 36;
-    private const int MaxCatalogAttempts = 3;
+    private DateTimeOffset _catalogRetryAtUtc;
     private static readonly TimeSpan InterRequestDelay = TimeSpan.FromMilliseconds(900);
 
     private readonly HttpClient _httpClient;
@@ -125,9 +125,14 @@ public sealed class RobloxOfficialLimitedMarketService
         {
             EnsureHistoryLoaded();
             var observedAt = DateTimeOffset.UtcNow;
+            if (observedAt < _catalogRetryAtUtc)
+                return new RobloxOfficialLimitedScanResult([], 0, 0, observedAt,
+                    "Roblox Official discovery is rate-limited; waiting for the requested cooldown.")
+                { DiscoveryComplete = false };
             var discovered = new Dictionary<long, MutableCandidate>();
             string? warning = null;
             var discoveryComplete = true;
+            var rateLimited = false;
 
             for (var feedIndex = 0; feedIndex < DiscoveryQueries.Length && discovered.Count < MaxDiscoveredItems; feedIndex++)
             {
@@ -170,6 +175,13 @@ public sealed class RobloxOfficialLimitedMarketService
                     {
                         throw;
                     }
+                    catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+                    {
+                        discoveryComplete = false;
+                        rateLimited = true;
+                        warning = "Roblox rate-limited Official discovery; retry after the cooldown.";
+                        break;
+                    }
                     catch (Exception ex)
                     {
                         discoveryComplete = false;
@@ -179,6 +191,7 @@ public sealed class RobloxOfficialLimitedMarketService
                     }
                 }
 
+                if (rateLimited) break;
                 if (feedIndex + 1 < DiscoveryQueries.Length && discovered.Count < MaxDiscoveredItems)
                     await Task.Delay(InterRequestDelay, cancellationToken).ConfigureAwait(false);
             }
@@ -218,7 +231,7 @@ public sealed class RobloxOfficialLimitedMarketService
                 _resaleAttemptedAt, MaxEnrichedItems, preferred);
             IReadOnlyDictionary<long, RobloxResaleMarketData> resale =
                 new Dictionary<long, RobloxResaleMarketData>();
-            if (selectedIds.Count > 0)
+            if (!rateLimited && selectedIds.Count > 0)
             {
                 try
                 {
@@ -308,52 +321,37 @@ public sealed class RobloxOfficialLimitedMarketService
     {
         var uri = new Uri("https://catalog.roblox.com/v1/search/items/details?" + query);
 
-        for (var attempt = 0; attempt < MaxCatalogAttempts; attempt++)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
 
-            if (response.IsSuccessStatusCode)
+        if (response.IsSuccessStatusCode)
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            // Do not retry a throttled route or move on to a different feed.
+            // Keep the cooldown across manual refreshes and never shorten
+            // Roblox's explicit Retry-After, even when it exceeds UI timeouts.
+            var now = DateTimeOffset.UtcNow;
+            var minimum = now.AddMinutes(1);
+            var retryAt = minimum;
+            if (response.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero)
             {
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-                return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+                var maxDelay = DateTimeOffset.MaxValue - now;
+                retryAt = delta >= maxDelay ? DateTimeOffset.MaxValue : now.Add(delta);
             }
-
-            if (response.StatusCode == HttpStatusCode.TooManyRequests && attempt + 1 < MaxCatalogAttempts)
-            {
-                var delay = GetRetryDelay(response.Headers.RetryAfter, attempt);
-                _logger.Info($"Official Limited catalog rate-limited; retrying in {delay.TotalSeconds:0.#}s (attempt {attempt + 2}/{MaxCatalogAttempts}).");
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-                continue;
-            }
-
-            throw new HttpRequestException($"Roblox catalog search returned HTTP {(int)response.StatusCode}.");
+            else if (response.Headers.RetryAfter?.Date is { } date)
+                retryAt = date;
+            _catalogRetryAtUtc = retryAt > minimum ? retryAt : minimum;
+            _logger.Info($"Official Limited discovery rate-limited; cooldown until {_catalogRetryAtUtc:O}.");
         }
 
-        throw new HttpRequestException("Roblox catalog search retry budget was exhausted.");
-    }
-
-    internal static TimeSpan GetRetryDelay(RetryConditionHeaderValue? retryAfter, int attempt)
-    {
-        TimeSpan delay;
-        if (retryAfter?.Delta is { } delta && delta > TimeSpan.Zero)
-        {
-            delay = delta;
-        }
-        else if (retryAfter?.Date is { } date)
-        {
-            delay = date - DateTimeOffset.UtcNow;
-            if (delay <= TimeSpan.Zero) delay = TimeSpan.FromSeconds(5);
-        }
-        else
-        {
-            delay = TimeSpan.FromSeconds(5);
-        }
-
-        // Add a small cushion and increase it on repeated throttles. Keep the UI bounded.
-        var seconds = Math.Clamp(delay.TotalSeconds + 1 + attempt * 3, 2, 15);
-        return TimeSpan.FromSeconds(seconds);
+        throw new HttpRequestException($"Roblox catalog search returned HTTP {(int)response.StatusCode}.",
+            null, response.StatusCode);
     }
 
     private void EnsureHistoryLoaded()

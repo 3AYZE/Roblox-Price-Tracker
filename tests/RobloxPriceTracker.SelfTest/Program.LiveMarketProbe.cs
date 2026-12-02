@@ -70,9 +70,14 @@ internal static partial class Program
                         else Console.WriteLine("LIVE Official INCONCLUSIVE: incomplete RAP or daily coverage");
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or RobloxUgcDiscoveryException)
                 {
                     Console.WriteLine($"LIVE {source} INCONCLUSIVE: {ex.GetType().Name}");
+                }
+                catch (Exception ex)
+                {
+                    failures++;
+                    Console.WriteLine($"LIVE {source} FAILURE: {ex.GetType().Name}");
                 }
                 finally
                 {
