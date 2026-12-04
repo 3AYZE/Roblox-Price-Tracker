@@ -100,6 +100,8 @@ internal static partial class Program
             ("UGC bounded discovery rotates beyond the fixed popular candidates", TestUgcDiscoveryMomentumRotationAsync),
             ("UGC live scanner cannot show overpriced or repriced accessories", TestUgcStrictScannerPriceAsync),
             ("UGC scanner requires half original supply sold and ignores age below one year", TestUgcSellThroughAndAgeAsync),
+            ("UGC last-seen accessories and emotes survive returning to the scanner", TestUgcScannerReturnFromBackgroundAsync),
+            ("UGC temporary Marketplace throttling does not invalidate a verified listing", TestUgcStockThrottlePreservesPriorRowsAsync),
             ("UGC incremental refresh retains fresh rows and rejects invalidated stock", TestUgcRefreshReconcileAsync),
             ("Marketplace HTTP 429 prevents fresh-ID request fanout", TestMarketplaceRateLimitCooldownAsync),
             ("UGC active listings expire rather than retaining stale stock", TestActiveUgcStockFreshnessAsync),

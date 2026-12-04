@@ -30,6 +30,15 @@ public static class KeyedSnapshotReconciler
         return result.ToArray();
     }
 
+    // Bounded last-seen history for the scanner. Rotating discovery is not a
+    // full inventory, even when a request succeeds. Age affects presentation
+    // and eligibility, not whether an otherwise valid last-seen row survives.
+    public static T[] MergeScannerRows<T, TKey>(IEnumerable<T> previous, IEnumerable<T> incoming,
+        Func<T, TKey> key, IEnumerable<TKey> invalidated, Func<T, bool> retain,
+        Func<T, DateTimeOffset> observedAt, int maximumRows = 300) where TKey : notnull =>
+        MergeFresh(previous.OrderByDescending(observedAt), incoming, key, invalidated, retain)
+            .Take(maximumRows).ToArray();
+
     /// <summary>Update an existing UI collection by identity, never by Reset/Clear.</summary>
     public static void Apply<T, TKey>(ObservableCollection<T> target, IEnumerable<T> incoming,
         Func<T, TKey> key, Func<T, T, bool>? equivalent = null) where TKey : notnull

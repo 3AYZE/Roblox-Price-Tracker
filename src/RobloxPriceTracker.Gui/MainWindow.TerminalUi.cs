@@ -822,11 +822,9 @@ public partial class MainWindow : Window
             .GroupBy(x => x.AssetId).ToDictionary(x => x.Key, x => x.First().ThumbnailUrl);
         var incoming = snapshot.Items.Select(x => string.IsNullOrEmpty(x.ThumbnailUrl) &&
             thumbnails.TryGetValue(x.AssetId, out var url) ? x with { ThumbnailUrl = url } : x);
-        var now = DateTimeOffset.UtcNow;
-        var merged = KeyedSnapshotReconciler.MergeFresh(
+        var merged = KeyedSnapshotReconciler.MergeScannerRows(
             _hunterRows, incoming, x => x.AssetId, snapshot.InvalidatedAssetIds,
-            x => UgcActiveStockPolicy.IsActiveSnapshot(x.PrimaryMarketVerified,
-                x.UnitsAvailable, x.Price, x.ObservedAtUtc, now));
+            x => x.MeetsScannerPriceAndStock, x => x.ObservedAtUtc);
         KeyedSnapshotReconciler.Apply(_hunterRows, merged, x => x.AssetId);
         _hunterView?.Refresh();
         if (_hunterGrid is not null && selectedAssetId is { } id)

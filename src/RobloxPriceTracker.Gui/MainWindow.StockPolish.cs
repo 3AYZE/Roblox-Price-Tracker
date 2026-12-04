@@ -693,7 +693,10 @@ public partial class MainWindow
             return;
         }
 
-        var ugc = _hunterRows.FirstOrDefault(x => x.AssetId == item.Catalog.AssetId);
+        var now = DateTimeOffset.UtcNow;
+        var ugc = _hunterRows.FirstOrDefault(x => x.AssetId == item.Catalog.AssetId &&
+            UgcActiveStockPolicy.IsActiveSnapshot(x.PrimaryMarketVerified,
+                x.UnitsAvailable, x.Price, x.ObservedAtUtc, now));
         if (ugc is not null)
         {
             var signal = UgcStockSignal(ugc);

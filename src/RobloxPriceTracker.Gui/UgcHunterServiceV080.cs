@@ -1050,12 +1050,13 @@ public sealed record UgcHunterItem(
     public bool MeetsScannerStockAndAge => UgcActiveStockPolicy.HasMinimumSellThrough(
         PrimaryMarketVerified, UnitsAvailable, TotalSupply) &&
         UgcActiveStockPolicy.IsWithinScannerAge(CreatedAtUtc, DateTimeOffset.UtcNow);
-    public bool IsLiveScannerEligible => MeetsScannerStockAndAge &&
-        UgcActiveStockPolicy.IsActiveSnapshot(PrimaryMarketVerified, UnitsAvailable, Price,
-            ObservedAtUtc, DateTimeOffset.UtcNow) &&
+    public bool MeetsScannerPriceAndStock => MeetsScannerStockAndAge &&
         UgcCategoryBuyingPricePolicy.IsLiveScannerListing(BuyingPriceClassification, Price,
             BuyingPriceCeiling, IsExcludedPriceDistortion, EarlierLowerVerifiedOriginalPrice,
             AssetType, MaterialClass);
+    public bool IsLiveScannerEligible => MeetsScannerPriceAndStock &&
+        UgcActiveStockPolicy.IsActiveSnapshot(PrimaryMarketVerified, UnitsAvailable, Price,
+            ObservedAtUtc, DateTimeOffset.UtcNow);
     public bool IsQualifiedOpportunity => IsLiveScannerEligible && UgcQualifiedOpportunityPolicy.Evaluate(
         new UgcQualifiedOpportunityPolicy.Evidence(
             PrimaryMarketVerified, ObservedAtUtc, Price, UnitsAvailable, TotalSupply,
