@@ -36,6 +36,11 @@ public static class LiveDropScopePolicy
             new SourcePlan(false, due.Ugc, false);
     }
 
+    public static string ListCountText(int matches, int available, int lastSeen) =>
+        $"{matches:N0} {(matches == 1 ? "match" : "matches")}" +
+        (available > matches ? $" · {available - matches:N0} filtered out" : "") +
+        (lastSeen > 0 ? $" · {lastSeen:N0} last seen" : "");
+
     public static bool Accepts(string scope, string productKind) =>
         scope switch
         {

@@ -99,6 +99,8 @@ try {
     Invoke-DotNet 'Restoring projects...' @('restore', $solution, '--ignore-failed-sources')
     Invoke-DotNet 'Building Release...' @('build', $solution, '-c', 'Release', '--no-restore')
     Invoke-DotNet 'Running regression tests...' @('run', '--project', $testProject, '-c', 'Release', '--no-build')
+    $uiTest = Join-Path $repoRoot 'tests/RobloxPriceTracker.UiSelfTest/RobloxPriceTracker.UiSelfTest.csproj'
+    Invoke-DotNet 'Checking UGC grid filters and scrollbar in WPF...' @('run', '--project', $uiTest, '-c', 'Release')
 
     Write-Step 'Publishing framework-dependent single-file Windows x64 Lite EXE...'
     & dotnet publish $guiProject `

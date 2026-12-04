@@ -109,7 +109,6 @@ public partial class MainWindow
     private bool _restoringLiveDropFilters;
     private sealed record LiveDropFilters(string Search, int Category, int Sort, bool Opportunities);
     private readonly Dictionary<string, LiveDropFilters> _liveDropFilters = new();
-    private TextBlock? _liveDropHeading;
     private string? _liveBundleScanError;
 
     private void ConfigureLiveDropUi()
@@ -182,8 +181,6 @@ public partial class MainWindow
         _liveDropScope = scope;
         var saved = _liveDropFilters.TryGetValue(scope, out var previousFilters)
             ? previousFilters : new LiveDropFilters("", 0, 0, false);
-        if (_liveDropHeading is not null)
-            _liveDropHeading.Text = scope == "Official" ? "OFFICIAL LIMITEDS" : "UGC LIMITEDS";
         if (_liveDropOnlyOpportunities is not null)
             _liveDropOnlyOpportunities.IsChecked = saved.Opportunities;
         if (_liveDropSort is not null)
@@ -268,17 +265,14 @@ public partial class MainWindow
                 return;
             }
 
-            var verified = _hunterRows.Count(x => UgcActiveStockPolicy.IsActiveSnapshot(
-                x.PrimaryMarketVerified, x.UnitsAvailable, x.Price, x.ObservedAtUtc, now));
-            _liveDropStatus.Text = verified == 0
-                ? (_hunterRefreshInProgress ? "Refreshing UGC original stock…" :
-                    _hunterRefreshFailed || _hunterScanPartial ? "UGC verification incomplete · retries automatically" :
-                    _hunterRows.Count > 0 ? "Showing last-seen listings · stock is not verified live" :
-                    "No verified in-stock UGC Limiteds yet · scanning automatically")
-                : $"Verified original-stock listings: {verified:N0} · " +
-                  (_hunterLastRefreshUtc is { } last ? $"Last scan {last.ToLocalTime():h:mm tt}" : "Refresh to scan") +
-                  " · Resale inventory excluded" +
-                  (_hunterScanPartial || _hunterRefreshFailed ? " · UGC verification incomplete" : "");
+            _liveDropStatus.Text = _hunterRefreshInProgress
+                ? "Checking creator stock…"
+                : _hunterLastRefreshUtc is { } last
+                    ? $"Last scan {last.ToLocalTime():h:mm tt}" +
+                      (_hunterRefreshFailed ? " · Refresh failed; retrying" :
+                       _hunterScanPartial ? " · Partial scan" : "")
+                    : _hunterRefreshFailed ? "Scan unavailable · Retrying automatically"
+                    : "Waiting for first scan";
         }
     }
 
@@ -294,25 +288,15 @@ public partial class MainWindow
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
-        _liveDropHeading = new TextBlock
-        {
-            Text = "UGC LIMITEDS",
-            Foreground = TerminalText,
-            FontSize = 16,
-            FontWeight = FontWeights.SemiBold
-        };
-        heading.Children.Add(_liveDropHeading);
         _liveDropStatus = new TextBlock
         {
-            Text = "Only verified, in-stock original UGC Limiteds. Reseller inventory is excluded.",
+            Text = "Waiting for first scan",
             Foreground = TerminalMuted,
             FontSize = 10,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 5, 0, 0)
+            Margin = new Thickness(0, 0, 0, 8)
         };
-        heading.Children.Add(_liveDropStatus);
-        root.Children.Add(heading);
+        root.Children.Add(_liveDropStatus);
 
         var toolbar = new WrapPanel
         {
@@ -473,18 +457,7 @@ public partial class MainWindow
 
         var tableBorder = MakePanel();
         body.Children.Add(tableBorder);
-        _liveDropGrid = new DataGrid
-        {
-            AutoGenerateColumns = false,
-            IsReadOnly = true,
-            EnableRowVirtualization = true,
-            RowHeight = 62,
-            Background = Brushes.Transparent,
-            Foreground = TerminalText,
-            HeadersVisibility = DataGridHeadersVisibility.Column,
-            GridLinesVisibility = DataGridGridLinesVisibility.Horizontal,
-            SelectionMode = DataGridSelectionMode.Single
-        };
+        _liveDropGrid = CreateLiveDropGrid();
         // Columns are configured separately for each market by SetLiveDropScope.
         _liveDropGrid.SelectionChanged += (_, _) => UpdateLiveDropInspector();
         _liveDropGrid.MouseDoubleClick += (_, _) => OpenLiveDropOnRoblox();
@@ -578,16 +551,16 @@ public partial class MainWindow
         root.SetValue(FrameworkElement.MarginProperty, new Thickness(3, 2, 3, 2));
 
         var frame = new FrameworkElementFactory(typeof(Border));
-        frame.SetValue(FrameworkElement.WidthProperty, 50d);
-        frame.SetValue(FrameworkElement.HeightProperty, 50d);
+        frame.SetValue(FrameworkElement.WidthProperty, 42d);
+        frame.SetValue(FrameworkElement.HeightProperty, 42d);
         frame.SetValue(Border.BorderBrushProperty, TerminalBorder);
         frame.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         frame.SetValue(Border.BackgroundProperty, TerminalPanel);
         frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
 
         var image = new FrameworkElementFactory(typeof(Image));
-        image.SetValue(FrameworkElement.WidthProperty, 48d);
-        image.SetValue(FrameworkElement.HeightProperty, 48d);
+        image.SetValue(FrameworkElement.WidthProperty, 40d);
+        image.SetValue(FrameworkElement.HeightProperty, 40d);
         image.SetValue(Image.StretchProperty, Stretch.Uniform);
         image.SetBinding(Image.SourceProperty, new Binding(nameof(LiveDropRow.ThumbnailUrl)));
         frame.AppendChild(image);
@@ -621,6 +594,26 @@ public partial class MainWindow
             Width = new DataGridLength(2.5, DataGridLengthUnitType.Star),
             MinWidth = 195
         };
+    }
+
+    public static DataGrid CreateLiveDropGrid()
+    {
+        var grid = new DataGrid
+        {
+            AutoGenerateColumns = false,
+            IsReadOnly = true,
+            EnableRowVirtualization = true,
+            RowHeight = 54,
+            Background = Brushes.Transparent,
+            Foreground = TerminalText,
+            HeadersVisibility = DataGridHeadersVisibility.Column,
+            GridLinesVisibility = DataGridGridLinesVisibility.Horizontal,
+            SelectionMode = DataGridSelectionMode.Single
+        };
+        ScrollViewer.SetVerticalScrollBarVisibility(grid, ScrollBarVisibility.Auto);
+        ScrollViewer.SetCanContentScroll(grid, true);
+        VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
+        return grid;
     }
 
     private static DataGridTextColumn LiveDropColumn(string title, string path, double proportion) => new()
@@ -954,8 +947,8 @@ public partial class MainWindow
                 (_liveDropScope != "UGC" || x.IsBundle == packs) &&
                 (x.Ugc is not null || IsLiveDropOriginalStockCurrent(x)));
             var cached = shown.Count(x => x.IsLastSeen);
-            _liveDropCount.Text = $"{visible:N0} shown / {available:N0} total" +
-                (cached > 0 ? $" · {cached:N0} last seen" : "");
+            _liveDropCount.Text = LiveDropScopePolicy.ListCountText(visible, available, cached);
+            _liveDropCount.ToolTip = "Matches include rows below the fold. Filtered items are excluded, not hidden by scrolling.";
             if (_liveDropScope == "UGC" && visible == 0 && _lastRequestedUgcAsset > 0 &&
                 string.Equals(_liveDropSearch?.Text.Trim(), _lastRequestedUgcAsset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
             {

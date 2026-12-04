@@ -62,7 +62,7 @@ internal static partial class Program
                 if (isCursorPage && isCollectiblesMomentum)
                 {
                     // Regression target: Caesar Crown is deliberately outside the first 30 rows
-                    // in every strong sales window. Real discovery must follow the cursor and let
+                    // in every strong sales window. Discovery resumes the cursors on a later scan and lets
                     // repeated cross-window momentum carry the older item into the selected set.
                     ids.Add(caesarCrownAssetId);
                     for (var i = 1; i < 30; i++) ids.Add(generatedId++);
@@ -138,13 +138,21 @@ internal static partial class Program
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
         var logPath = Path.Combine(Path.GetTempPath(), "rpt-selftest", Guid.NewGuid().ToString("N"), "app.log");
         var logger = new AppLogger(logPath);
-        var service = new RobloxUgcDiscoveryService(http, logger, expandDiscovery: true);
+        var clock = new DiscoveryProbeClock();
+        var service = new RobloxUgcDiscoveryService(http, logger, expandDiscovery: true, clock: clock);
+        var first = await service.DiscoverAsync();
+        AssertEqual(6, searchCalls); // one page per feed reaches more feeds sooner
+        AssertTrue(!sawCursorRequest && !sawCaesarHydrated);
+        AssertTrue(first.DiscoveredCount <= 120);
+        AssertTrue(searchQueries.Any(q => q.Contains("Keyword=Hair") && q.Contains("MaxPrice=65")));
+        AssertTrue(searchQueries.Any(q => q.Contains("Keyword=Hat") && q.Contains("MaxPrice=95")));
+        clock.Now = clock.Now.AddMinutes(3);
         var result = await service.DiscoverAsync();
 
-        AssertTrue(searchCalls >= 8);
+        AssertEqual(12, searchCalls);
         AssertTrue(sawCursorRequest);
         AssertTrue(maxDetailBatch <= 40);
-        AssertTrue(detailCalls >= 1 && detailCalls <= 3);
+        AssertTrue(detailCalls >= 2 && detailCalls <= 6);
         AssertTrue(totalCalls >= searchCalls + detailCalls);
         AssertTrue(result.DiscoveredCount > 30 && result.DiscoveredCount <= 120);
         AssertEqual(result.DiscoveredCount, result.HydratedCount);

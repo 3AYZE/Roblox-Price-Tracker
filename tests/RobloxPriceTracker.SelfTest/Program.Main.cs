@@ -58,6 +58,7 @@ internal static partial class Program
             ("UGC discovery completes anonymous CSRF hydration", TestUgcDiscoveryRetriesAnonymousCsrfAndHydratesAsync),
             ("UGC discovery combines multiple Limited feeds", TestUgcDiscoveryCombinesMultipleLimitedFeedsAsync),
             ("UGC discovery selects unique IDs from different feeds without increasing the cap", TestUgcDiscoverySelectionPreservesSourceDiversityAsync),
+            ("UGC list counts distinguish offscreen matches from filtered listings", TestUgcListCountsAsync),
             ("UGC buying opportunities require verified scarcity, sales and net profit", TestUgcQualifiedOpportunityRequiresIndependentEvidenceAsync),
             ("UGC category entry ceilings are strict and category-specific", TestUgcCategoryEntryPricesAsync),
             ("Dominus Rex 95 to 249 creator repricing blocks buys despite integrity PASS", TestUgcRepricingBlocksBuyIndependentlyAsync),

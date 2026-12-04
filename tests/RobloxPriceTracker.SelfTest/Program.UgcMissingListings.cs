@@ -29,7 +29,7 @@ internal static partial class Program
             searchCalls.Add(query);
             var day = query.Contains("SortAggregation=1", StringComparison.OrdinalIgnoreCase);
             var continued = query.Contains("Cursor=resume-2", StringComparison.OrdinalIgnoreCase);
-            if (cycle == 1 && continued)
+            if (cycle == 1 && searchCalls.Count > 1)
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests));
             if (!day)
                 return Task.FromResult(JsonResponse(new { data = Array.Empty<object>() }));
@@ -41,7 +41,8 @@ internal static partial class Program
         var first = await service.DiscoverAsync();
         AssertTrue(first.IsPartial);
         AssertEqual(2, searchCalls.Count);
-        AssertTrue(searchCalls[1].Contains("Cursor=resume-2", StringComparison.Ordinal));
+        AssertTrue(!searchCalls[1].Contains("SortAggregation=1", StringComparison.Ordinal));
+        AssertTrue(!searchCalls.Any(x => x.Contains("Cursor=resume-2", StringComparison.Ordinal)));
         clock.Now = clock.Now.AddMinutes(2);
         cycle++;
         var before = searchCalls.Count;
