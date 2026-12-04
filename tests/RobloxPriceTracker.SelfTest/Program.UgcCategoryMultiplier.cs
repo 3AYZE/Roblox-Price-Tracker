@@ -45,6 +45,7 @@ internal static partial class Program
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
             if (request.RequestUri!.Host == "catalog.roblox.com")
             {
+                if (pass == 2) return new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
                 var ids = json.RootElement.GetProperty("items").EnumerateArray()
                     .Select(a => a.GetProperty("id").GetInt64()).ToArray();
                 detailIds.UnionWith(ids);
@@ -87,6 +88,11 @@ internal static partial class Program
         AssertTrue(!next.DirectChecks[checkedMissing].InAutomaticSelection);
         AssertTrue(next.DirectChecks[checkedMissing].Verification.Contains("could not be verified"));
         AssertTrue(next.Items.All(x => x.AssetId != checkedMissing));
+        clock.Now = clock.Now.AddMinutes(5);
+        pass++;
+        var unavailable = await scanner.DiscoverAsync(priorityAssetIds: [checkedMissing]);
+        AssertTrue(unavailable.IsPartial);
+        AssertTrue(unavailable.DirectChecks[checkedMissing].Verification.Contains("could not be verified"));
         static bool IsCategory(string query) => query.Contains("Keyword=") || query.Contains("Subcategory=");
     }
 }

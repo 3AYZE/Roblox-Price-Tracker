@@ -315,10 +315,10 @@ public sealed class RobloxUgcDiscoveryService
                 hydratedRows += hydrated.Rows;
                 detailRequests += hydrated.Requests;
             }
-            catch (RobloxUgcDiscoveryException ex) when (catalogCandidates.Count > 0)
+            catch (RobloxUgcDiscoveryException ex) when (catalogCandidates.Count > 0 || priority.Length > 0)
             {
                 isPartial = true;
-                _logger.Info($"UGC Hunter kept {catalogCandidates.Count} hydrated candidates after a later detail batch failed: {ex.Message}");
+                _logger.Info($"UGC Hunter kept {catalogCandidates.Count} hydrated candidates after a detail batch failed: {ex.Message}");
                 break;
             }
 
@@ -739,7 +739,8 @@ public sealed class RobloxUgcDiscoveryService
             recentIds.OrderBy(id => RecentlySelected(id))
                 .ThenByDescending(id => signals[id].OfferHint).ToArray(),
             emoteIds.OrderBy(id => RecentlySelected(id))
-                .ThenByDescending(id => signals[id].OfferHint).ToArray(), MaxDiscoveryIds, assetTypes, rotation);
+                .ThenByDescending(id => signals[id].OfferHint).ToArray(), MaxDiscoveryIds, assetTypes,
+            Volatile.Read(ref _categorySlots) > 2 ? 0 : rotation);
         var selected = _expandDiscovery
             ? _discoveryBacklog.SelectAndRemember(preferred, ordered, assetTypes,
                 id => signals[id].OfferHint, RecentlySelected, MaxDiscoveryIds, _clock.GetUtcNow())
