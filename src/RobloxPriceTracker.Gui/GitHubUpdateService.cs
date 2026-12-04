@@ -112,12 +112,12 @@ public sealed class GitHubUpdateService : IDisposable
             var currentHash = published.CompareTo(current) == 0
                 ? await TryHashCurrentExecutableAsync(cancellationToken) : null;
             if (!GitHubReleaseIntegrity.NeedsDownload(current, published, currentHash, executable.DigestSha256!))
-                return new UpdateCheckResult(false, $"Up to date · v{FormatVersion(current)}");
+                return new UpdateCheckResult(false, $"Up to date · v{TrackerVersionLabel.Format(current)}");
 
             var htmlText = root.TryGetProperty("html_url", out var htmlElement) ? htmlElement.GetString() : null;
             var htmlUrl = Uri.TryCreate(htmlText, UriKind.Absolute, out var parsedUrl)
                 ? parsedUrl : new Uri($"https://github.com/{Repository}/releases/tag/latest");
-            return new UpdateCheckResult(true, $"Update v{FormatVersion(published)} is available.",
+            return new UpdateCheckResult(true, $"Update v{TrackerVersionLabel.Format(published)} is available.",
                 new GitHubReleaseInfo(published, "latest", releaseName!, htmlUrl, executable));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }

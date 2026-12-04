@@ -145,7 +145,7 @@ internal static partial class Program
         AssertTrue(!sawCursorRequest && !sawCaesarHydrated);
         AssertTrue(first.DiscoveredCount <= 120);
         AssertTrue(searchQueries.Any(q => q.Contains("Keyword=Hair") && q.Contains("MaxPrice=65")));
-        AssertTrue(searchQueries.Any(q => q.Contains("Keyword=Hat") && q.Contains("MaxPrice=95")));
+        AssertTrue(searchQueries.Any(q => q.Contains("Subcategory=54") && q.Contains("MaxPrice=95")));
         clock.Now = clock.Now.AddMinutes(3);
         var result = await service.DiscoverAsync();
 
@@ -158,7 +158,7 @@ internal static partial class Program
         AssertEqual(result.DiscoveredCount, result.HydratedCount);
         AssertTrue(sawCaesarHydrated); // Discovery and catalog hydration reached the older item.
         AssertEqual(0, result.Items.Count); // Catalog-only rows lack verified original stock.
-        AssertTrue(searchQueries.All(x => x.Contains("Category=1", StringComparison.OrdinalIgnoreCase)));
+        AssertTrue(searchQueries.Any(x => x.Contains("Subcategory=21", StringComparison.OrdinalIgnoreCase)));
         AssertTrue(searchQueries.All(x => x.Contains("salesTypeFilter=2", StringComparison.OrdinalIgnoreCase)));
         AssertTrue(searchQueries.Any(x => x.Contains("SortAggregation=1", StringComparison.OrdinalIgnoreCase)));
         AssertTrue(searchQueries.Any(x => x.Contains("SortAggregation=3", StringComparison.OrdinalIgnoreCase)));

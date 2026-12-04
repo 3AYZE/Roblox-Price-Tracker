@@ -107,10 +107,16 @@ public sealed class RobloxUgcDiscoveryService
     }
 
     private sealed record DiscoveryIdSet(long[] Ids, int FeedsUsed, int PagesUsed, bool FromCache, bool IsPartial);
-    private sealed record FeedResume(Uri Endpoint, string Cursor, int PageIndex, DateTimeOffset StartedAt);
+    private sealed record FeedResume(Uri Endpoint, string Cursor, int PageIndex, DateTimeOffset StartedAt, bool RefreshHead = false);
     private readonly Dictionary<string, FeedResume> _feedResumes = new(StringComparer.Ordinal);
-    private const int MaxPagesPerFeedSweep = 6;
-    private static readonly TimeSpan FeedSweepLifetime = TimeSpan.FromHours(1);
+    private readonly HashSet<Uri> _unsupportedCategoryRoutes = new();
+    private readonly UgcDiscoveryBacklog _discoveryBacklog = new();
+    private readonly Queue<long> _recentSelectionOrder = new();
+    private readonly HashSet<long> _recentSelections = new();
+    private const int RecentSelectionLimit = MaxDiscoveryIds * 5;
+    private const int MaxPagesPerFeedSweep = 24;
+    private const int RefreshRecentHeadEvery = 4;
+    private static readonly TimeSpan FeedSweepLifetime = TimeSpan.FromHours(12);
 
     private sealed record HydrationResult(IReadOnlyList<RobloxUgcCatalogCandidate> Items, int Rows, int Requests);
 
@@ -163,13 +169,25 @@ public sealed class RobloxUgcDiscoveryService
                     "Hat" => 95, "Hair" => 65, "Face" or "Neck" or "Shoulder" => 55,
                     "Back" => 140, "Emote" => 50, _ => 0
                 };
-                var original = new Uri(query + "&SortType=3");
-                var primary = ceiling > 0
-                    ? new Uri(query + "&MaxPrice=" + ceiling + "&SortType=2&SortAggregation=4")
-                    : original;
-                return new DiscoveryFeed("category-" + keyword.ToLowerInvariant(), primary,
-                    ceiling > 0 ? original : null, MaxPages: 1, Budget: 30, Weight: 0.65d,
-                    ReserveEmotes: keyword == "Emote");
+                var sort = ceiling > 0 ? "&MaxPrice=" + ceiling + "&SortType=2&SortAggregation=4" : "&SortType=3";
+                var keywordFeed = new Uri(query + sort);
+                var typed = keyword switch
+                {
+                    "Hat" => (11, 54), "Face" => (11, 21), "Neck" => (11, 22),
+                    "Shoulder" => (11, 23), "Front" => (11, 24), "Back" => (11, 25),
+                    "Waist" => (11, 26), "Emote" => (12, 39), "Jacket" => (3, 61),
+                    "Shirt" => (3, 59), "Pants" => (3, 60), "Sweater" => (3, 62),
+                    "Dress" => (3, 65), _ => (0, 0)
+                };
+                // Typed routes find accessories whose names never mention their category.
+                // Incompatible categories retain the existing keyword search.
+                var primary = typed.Item1 == 0 ? keywordFeed : new Uri(
+                    $"https://catalog.roblox.com/v1/search/items/details?Category={typed.Item1}&Subcategory={typed.Item2}&salesTypeFilter=2&Limit=30" + sort);
+                var useKeyword = typed.Item1 == 0 || (rotation / UgcDiscoverySelectionPolicy.CategoryPairCount) % 3 == 2;
+                return new DiscoveryFeed("category-" + keyword.ToLowerInvariant() + (useKeyword ? "-keyword" : "-typed"),
+                    useKeyword ? keywordFeed : primary,
+                    useKeyword ? ceiling > 0 ? new Uri(query + "&SortType=3") : null : keywordFeed,
+                    MaxPages: 1, Budget: 30, Weight: 0.65d, ReserveEmotes: keyword == "Emote");
             })).ToArray();
         // Rotate the leading feed as well as the selected IDs. Even if every
         // scan is cut short by throttling, categories get an opportunity.
@@ -217,6 +235,10 @@ public sealed class RobloxUgcDiscoveryService
         IReadOnlyList<long>? priorityAssetIds = null)
     {
         var priority = (priorityAssetIds ?? []).Where(id => id > 0).Distinct().Take(8).ToArray();
+        // Don't advance the search cursors while item details cannot be
+        // verified. Keep the current page available for the next scan.
+        if (_clock.GetUtcNow() < _detailsRetryAtUtc)
+            return new RobloxUgcDiscoveryResult([], 0, 0) { IsPartial = true };
         DiscoveryIdSet discovery;
         try
         {
@@ -479,7 +501,9 @@ public sealed class RobloxUgcDiscoveryService
         for (var feedIndex = 0; feedIndex < feeds.Count; feedIndex++)
         {
             var feed = feeds[feedIndex];
-            var activeEndpoint = feed.PrimaryEndpoint;
+            var activeEndpoint = _unsupportedCategoryRoutes.Contains(feed.PrimaryEndpoint)
+                ? feed.FallbackEndpoint! : feed.PrimaryEndpoint;
+            FeedResume? suspendedSweep = null;
             string? cursor = null;
             var pageIndex = 0;
             var startedAt = _clock.GetUtcNow();
@@ -490,9 +514,14 @@ public sealed class RobloxUgcDiscoveryService
                 if (startedAt - resume.StartedAt < FeedSweepLifetime)
                 {
                     activeEndpoint = resume.Endpoint;
-                    cursor = resume.Cursor;
-                    pageIndex = resume.PageIndex;
-                    startedAt = resume.StartedAt;
+                    if (resume.RefreshHead)
+                        suspendedSweep = resume;
+                    else
+                    {
+                        cursor = resume.Cursor;
+                        pageIndex = resume.PageIndex;
+                        startedAt = resume.StartedAt;
+                    }
                 }
                 else
                     _feedResumes.Remove(feed.Name);
@@ -512,9 +541,12 @@ public sealed class RobloxUgcDiscoveryService
                 catch (RobloxUgcDiscoveryException ex) when (
                     page == 0 &&
                     cursor is null &&
-                    feed.FallbackEndpoint is not null &&
+                    feed.FallbackEndpoint is not null && activeEndpoint != feed.FallbackEndpoint &&
                     ex.Kind == RobloxUgcDiscoveryFailureKind.Protocol)
                 {
+                    if (activeEndpoint.Query.Contains("&Subcategory=", StringComparison.Ordinal) &&
+                        ex.StatusCode is 400 or 404)
+                        _unsupportedCategoryRoutes.Add(activeEndpoint);
                     activeEndpoint = feed.FallbackEndpoint;
                     cursor = null;
                     _logger.Info(
@@ -578,10 +610,13 @@ public sealed class RobloxUgcDiscoveryService
                     cursor = next;
                     if (_expandDiscovery)
                     {
-                        if (string.IsNullOrWhiteSpace(cursor))
+                        if (suspendedSweep is not null)
+                            _feedResumes[feed.Name] = suspendedSweep with { RefreshHead = false };
+                        else if (string.IsNullOrWhiteSpace(cursor))
                             _feedResumes.Remove(feed.Name);
                         else
-                            _feedResumes[feed.Name] = new(activeEndpoint, cursor, pageIndex, startedAt);
+                            _feedResumes[feed.Name] = new(activeEndpoint, cursor, pageIndex, startedAt,
+                                RefreshHead: feed.ReserveRecent && pageIndex % RefreshRecentHeadEvery == 0);
                     }
                 }
 
@@ -593,7 +628,8 @@ public sealed class RobloxUgcDiscoveryService
 
             if (producedPage) feedsUsed++;
             if (idsFromFeed.Count > 0)
-                feedIdLists.Add(idsFromFeed.OrderByDescending(id => signals[id].OfferHint).ToArray());
+                feedIdLists.Add(idsFromFeed.OrderBy(id => _expandDiscovery && _recentSelections.Contains(id) && signals[id].OfferHint < 2)
+                    .ThenByDescending(id => signals[id].OfferHint).ToArray());
             // Retry-After applies to the entire scanner, not just one feed.
             if (discoveryRateLimited)
             {
@@ -607,17 +643,36 @@ public sealed class RobloxUgcDiscoveryService
         if (signals.Count == 0 && firstFailure is not null)
             throw firstFailure;
 
+        // Move recently selected IDs behind unexplored candidates; a healthy
+        // repeat snapshot still fills any unused slots and rechecks old offers.
+        bool RecentlySelected(long id) => _expandDiscovery && _recentSelections.Contains(id);
         var ordered = signals.Values
-            .OrderByDescending(x => x.CompositeScore)
+            .OrderBy(x => RecentlySelected(x.AssetId) && x.OfferHint < 2)
+            .ThenByDescending(x => x.CompositeScore)
             .ThenByDescending(x => x.FeedHits)
             .ThenBy(x => x.BestRank)
             .Select(x => x.AssetId)
             .ToArray();
 
-        var selected = UgcDiscoverySelectionPolicy.Select(
-            ordered, feedIdLists, recentIds.OrderByDescending(id => signals[id].OfferHint).ToArray(),
-            emoteIds.OrderByDescending(id => signals[id].OfferHint).ToArray(), MaxDiscoveryIds, assetTypes, rotation);
-        return new DiscoveryIdSet(selected.ToArray(), feedsUsed, pagesUsed, FromCache: false,
+        var preferred = UgcDiscoverySelectionPolicy.Select(
+            ordered, feedIdLists,
+            recentIds.OrderBy(id => RecentlySelected(id) && signals[id].OfferHint < 2)
+                .ThenByDescending(id => signals[id].OfferHint).ToArray(),
+            emoteIds.OrderBy(id => RecentlySelected(id) && signals[id].OfferHint < 2)
+                .ThenByDescending(id => signals[id].OfferHint).ToArray(), MaxDiscoveryIds, assetTypes, rotation);
+        var selected = _expandDiscovery
+            ? _discoveryBacklog.SelectAndRemember(preferred, ordered, assetTypes,
+                id => signals[id].OfferHint, RecentlySelected, MaxDiscoveryIds, _clock.GetUtcNow())
+            : preferred.ToArray();
+        if (_expandDiscovery)
+            foreach (var id in selected)
+            {
+                if (!_recentSelections.Add(id)) continue;
+                _recentSelectionOrder.Enqueue(id);
+                if (_recentSelectionOrder.Count > RecentSelectionLimit)
+                    _recentSelections.Remove(_recentSelectionOrder.Dequeue());
+            }
+        return new DiscoveryIdSet(selected, feedsUsed, pagesUsed, FromCache: false,
             IsPartial: firstFailure is not null || discoveryRateLimited);
     }
 

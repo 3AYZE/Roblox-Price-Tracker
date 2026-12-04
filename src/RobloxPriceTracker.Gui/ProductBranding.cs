@@ -29,13 +29,21 @@ internal static class ProductBrandingBootstrap
     }
 }
 
+internal static class TrackerVersionLabel
+{
+    public static string Format(Version version) =>
+        version.Build > 0 && (version.Major != 1 || version.Minor != 6)
+            ? version.ToString(3)
+            : version.ToString(2);
+}
+
 public partial class MainWindow
 {
     internal void ApplyProductBranding()
     {
         Title = "Roblox Price Tracker";
 
-        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.12.0";
+        var version = TrackerVersionLabel.Format(Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0));
         foreach (var text in FindVisualChildren<TextBlock>(this))
         {
             if (string.Equals(text.Text, "RPT TERMINAL", StringComparison.OrdinalIgnoreCase))
