@@ -677,6 +677,8 @@ public partial class MainWindow : Window
         if (_portfolioPage is not null) _portfolioPage.Visibility = page == "Portfolio" ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private bool _hunterIndexLoaded;
+
     private async Task RefreshHunterAsync(bool silent)
     {
         if (!_ugcScanSchedule.TryBegin(DateTimeOffset.UtcNow)) return;
@@ -686,6 +688,14 @@ public partial class MainWindow : Window
         var acceptPreview = true;
         try
         {
+            if (!_hunterIndexLoaded)
+            {
+                var indexed = await _services.UgcHunterService.LoadIndexAsync();
+                _hunterIndexLoaded = true;
+                if (indexed is not null)
+                    ApplyHunterScanRows(indexed);
+            }
+
             var progress = new Progress<UgcHunterMarketSnapshot>(preview =>
             {
                 // Progress<T> posts to the WPF dispatcher. A late queued preview
@@ -815,10 +825,10 @@ public partial class MainWindow : Window
             .GroupBy(x => x.AssetId).ToDictionary(x => x.Key, x => x.First().ThumbnailUrl);
         var incoming = snapshot.Items.Select(x => string.IsNullOrEmpty(x.ThumbnailUrl) &&
             thumbnails.TryGetValue(x.AssetId, out var url) ? x with { ThumbnailUrl = url } : x);
-        var merged = KeyedSnapshotReconciler.MergeScannerRows(
-            _hunterRows, incoming, x => x.AssetId, snapshot.InvalidatedAssetIds,
-            x => x.HasScannerBuyingPrice && x.CanShowStockAndAge(_ugcShowEarlier?.IsChecked == true),
-            x => x.ObservedAtUtc);
+        var merged = snapshot.IsIndexView ? incoming.ToArray() :
+            UgcSavedIndexPolicy.Merge(_hunterRows, incoming, snapshot.InvalidatedAssetIds, x => x.AssetId,
+                x => x.ObservedAtUtc, x => x.HasScannerBuyingPrice && x.CanShowStockAndAge(includeEarlier: true),
+                DateTimeOffset.UtcNow);
         KeyedSnapshotReconciler.Apply(_hunterRows, merged, x => x.AssetId);
         _hunterView?.Refresh();
         if (_hunterGrid is not null && selectedAssetId is { } id)

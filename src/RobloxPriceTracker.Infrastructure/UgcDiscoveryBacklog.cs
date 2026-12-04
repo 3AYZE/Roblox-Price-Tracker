@@ -5,13 +5,23 @@ namespace RobloxPriceTracker.Infrastructure;
 /// existing catalog-detail and Marketplace checks can turn them into listings.
 /// Owned by the discovery gate; no additional search or detail requests.
 /// </summary>
-internal sealed class UgcDiscoveryBacklog
+internal sealed class UgcDiscoveryBacklog(TimeSpan maxAge)
 {
-    private sealed record Pending(long Id, int Type, int Hint, DateTimeOffset QueuedAt);
     private const int Reserve = 24;
     private const int MaxPending = 360;
-    private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(40);
-    private readonly Dictionary<long, Pending> _pending = new();
+    private readonly Dictionary<long, UgcPendingCandidate> _pending = new();
+
+    public UgcPendingCandidate[] Snapshot() => _pending.Values.ToArray();
+
+    public void Restore(IEnumerable<UgcPendingCandidate> candidates, DateTimeOffset now)
+    {
+        foreach (var row in candidates.Take(MaxPending * 2).Where(x => x.Id > 0 && x.Hint is >= 0 and <= 2 &&
+                     x.QueuedAt <= now && now - x.QueuedAt < maxAge).OrderBy(x => x.QueuedAt))
+        {
+            if (_pending.Count >= MaxPending) break;
+            _pending.TryAdd(row.Id, row);
+        }
+    }
 
     public long[] SelectAndRemember(IReadOnlyList<long> preferred, IReadOnlyList<long> found,
         IReadOnlyDictionary<long, int> types, Func<long, int> hint, Func<long, bool> recentlySelected,
@@ -33,7 +43,7 @@ internal sealed class UgcDiscoveryBacklog
         }
 
         foreach (var row in _pending.Values.ToArray())
-            if (now - row.QueuedAt >= MaxAge || (foundSet.Contains(row.Id) && hint(row.Id) < 0))
+            if (now - row.QueuedAt >= maxAge || (foundSet.Contains(row.Id) && hint(row.Id) < 0))
                 _pending.Remove(row.Id);
 
         // Give old overflow a turn, while leaving most slots for current

@@ -699,10 +699,10 @@ public partial class MainWindow
         UpdateLiveDropInspector();
     }
 
-    private static LiveDropRow FromUgc(UgcHunterItem item, DateTimeOffset now)
+    internal static LiveDropRow FromUgc(UgcHunterItem item, DateTimeOffset now)
     {
-        var lastSeen = item.PrimaryMarketVerified &&
-            !UgcActiveStockPolicy.IsActiveSnapshot(true, item.UnitsAvailable, item.Price, item.ObservedAtUtc, now);
+        var lastSeen = item.PrimaryMarketVerified && (item.IsSavedOnly ||
+            !UgcActiveStockPolicy.IsActiveSnapshot(true, item.UnitsAvailable, item.Price, item.ObservedAtUtc, now));
         var eligible = !lastSeen && IsUgcBoardCandidate(item);
         return new LiveDropRow
         {
@@ -791,6 +791,7 @@ public partial class MainWindow
     private bool IsLiveDropOriginalStockCurrent(LiveDropRow row)
     {
         if (row.Official is not null) return true;
+        if (row.IsLastSeen) return false;
         var verifiedTime = row.Ugc?.ObservedAtUtc ?? row.Bundle?.VerifiedAtUtc;
         return UgcActiveStockPolicy.IsActiveSnapshot(
             row.PrimaryVerified, row.OriginalUnitsLeft, row.QuotedPrice,
@@ -1029,10 +1030,14 @@ public partial class MainWindow
         }
     }
 
+    internal static string? BuildRobloxListingUrl(long id, bool isBundle) =>
+        id > 0 ? $"https://www.roblox.com/{(isBundle ? "bundles" : "catalog")}/{id.ToString(CultureInfo.InvariantCulture)}" : null;
+
     private void OpenLiveDropOnRoblox()
     {
         if (_liveDropGrid?.SelectedItem is not LiveDropRow row) return;
-        try { Process.Start(new ProcessStartInfo(row.RobloxUrl) { UseShellExecute = true }); }
+        if (BuildRobloxListingUrl(row.Id, row.IsBundle) is not { } url) return;
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception ex) { _services.Logger.Info($"Unable to open {row.Identity}: {ex.Message}"); }
     }
 
