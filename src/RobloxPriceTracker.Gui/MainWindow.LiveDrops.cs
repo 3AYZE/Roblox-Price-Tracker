@@ -1,3 +1,5 @@
+using RobloxPriceTracker.Core;
+
 namespace RobloxPriceTracker.Gui;
 
 /// <summary>
@@ -84,6 +86,9 @@ public partial class MainWindow
     private TextBlock? _liveDropPreviewPlaceholder;
     private ComboBox? _liveDropTypeFilter;
     private TextBox? _liveDropSearch;
+    private Button? _ugcCheckLink;
+    private long _lastRequestedUgcAsset;
+    private DateTimeOffset _lastUgcLinkRequestedAt;
     private CheckBox? _liveDropOnlyOpportunities;
     private TextBlock? _liveDropStatus;
     private TextBlock? _liveDropCount;
@@ -185,6 +190,8 @@ public partial class MainWindow
             _liveDropSort.SelectedIndex = Math.Clamp(saved.Sort, 0, _liveDropSort.Items.Count - 1);
         if (_ugcMaximumPrice is not null)
             _ugcMaximumPrice.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
+        if (_ugcCheckLink is not null)
+            _ugcCheckLink.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
         if (_ugcStockFilter is not null)
             _ugcStockFilter.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
 
@@ -193,7 +200,7 @@ public partial class MainWindow
             _liveDropSearch.Text = saved.Search;
             _liveDropSearch.ToolTip = scope == "Official"
                 ? "Search Roblox-published Limited name or asset ID"
-                : "Search UGC item, creator, asset or bundle ID";
+                : "Search UGC item or creator. Paste a Roblox listing link or ID and press Enter to check it.";
         }
         if (_liveDropTypeFilter is not null)
         {
@@ -321,10 +328,27 @@ public partial class MainWindow
             Width = 206,
             Height = 30,
             VerticalContentAlignment = VerticalAlignment.Center,
-            ToolTip = "Search item name, creator, or asset/bundle ID"
+            ToolTip = "Search item name or creator, or paste a Roblox catalog link to check"
         };
         _liveDropSearch.TextChanged += (_, _) => UpdateLiveDropVisibleRows();
         toolbar.Children.Add(_liveDropSearch);
+        _ugcCheckLink = new Button
+        {
+            Content = "CHECK LINK",
+            Style = (Style)FindResource("SecondaryButtonStyle"),
+            ToolTip = "Paste a Roblox catalog link or asset ID in Search, then click here or press Enter",
+            IsEnabled = false,
+            Margin = new Thickness(5, 0, 0, 0),
+            Padding = new Thickness(8, 5, 8, 5)
+        };
+        _ugcCheckLink.Click += async (_, _) => await CheckUgcLinkAsync();
+        _liveDropSearch.KeyDown += async (_, e) =>
+        {
+            if (e.Key != System.Windows.Input.Key.Enter || _ugcCheckLink?.IsEnabled != true) return;
+            e.Handled = true;
+            await CheckUgcLinkAsync();
+        };
+        toolbar.Children.Add(_ugcCheckLink);
 
         // Keep scanning controls simple. Advanced category/price/stock filters
         // expand only when requested, instead of filling the toolbar.
@@ -892,9 +916,25 @@ public partial class MainWindow
         }
     }
 
+    private async Task CheckUgcLinkAsync()
+    {
+        if (_liveDropScope != "UGC" || _liveDropSearch is null ||
+            !ItemInputParser.TryParseAsset(_liveDropSearch.Text, out var itemKey, out _)) return;
+        _lastRequestedUgcAsset = itemKey.Id;
+        _lastUgcLinkRequestedAt = DateTimeOffset.UtcNow;
+        _services.UgcHunterService.PrioritizeAsset(itemKey.Id);
+        _liveDropSearch.Text = itemKey.Id.ToString(CultureInfo.InvariantCulture);
+        UpdateLiveDropVisibleRows();
+        // The shared schedule coalesces this with background work and honors cooldowns.
+        await RefreshHunterAsync(silent: true);
+    }
+
     private void UpdateLiveDropVisibleRows()
     {
         if (_restoringLiveDropFilters) return;
+        if (_ugcCheckLink is not null)
+            _ugcCheckLink.IsEnabled = _liveDropScope == "UGC" && _liveDropSearch is not null &&
+                ItemInputParser.TryParseAsset(_liveDropSearch.Text, out _, out _);
         _liveDropView?.Refresh();
         if (_liveDropGrid is not null && _liveDropView is not null)
         {
@@ -916,7 +956,17 @@ public partial class MainWindow
             var cached = shown.Count(x => x.IsLastSeen);
             _liveDropCount.Text = $"{visible:N0} shown / {available:N0} total" +
                 (cached > 0 ? $" · {cached:N0} last seen" : "");
-            if (_liveDropScope == "UGC" && visible == 0)
+            if (_liveDropScope == "UGC" && visible == 0 && _lastRequestedUgcAsset > 0 &&
+                string.Equals(_liveDropSearch?.Text.Trim(), _lastRequestedUgcAsset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+            {
+                var candidate = _liveDropRows.FirstOrDefault(row => row.Id == _lastRequestedUgcAsset && row.Ugc is not null);
+                _liveDropCount.Text += candidate is not null
+                    ? " · Checked item is hidden by the scanner rules or filters"
+                    : _hunterLastRefreshUtc >= _lastUgcLinkRequestedAt
+                        ? " · No verified match yet; retries automatically"
+                        : " · Direct check queued for next scan";
+            }
+            else if (_liveDropScope == "UGC" && visible == 0)
                 _liveDropCount.Text += available > 0
                     ? (_liveDropOnlyOpportunities?.IsChecked == true ? " · No qualified matches" : " · No affordable/filter matches")
                     : " · No current verified stock";

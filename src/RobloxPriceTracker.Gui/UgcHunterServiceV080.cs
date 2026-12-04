@@ -38,6 +38,16 @@ public sealed class UgcHunterService
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<long, List<UgcHunterObservation>> _history = new();
     private bool _initialized;
+    private readonly object _priorityGate = new();
+    private long[] _priorityAssetIds = [];
+
+    public void PrioritizeAsset(long assetId)
+    {
+        if (assetId <= 0) return;
+        lock (_priorityGate)
+            Volatile.Write(ref _priorityAssetIds, new[] { assetId }
+                .Concat(_priorityAssetIds.Where(id => id != assetId)).Take(8).ToArray());
+    }
 
     public UgcHunterService(HttpClient httpClient, RobloxThumbnailService thumbnailService, AppLogger logger, string dataDirectory, ScanDiagnostics? scanDiagnostics = null)
     {
@@ -410,7 +420,7 @@ public sealed class UgcHunterService
     {
         // Roblox search is discovery-only: current Collectible rows can contain placeholder
         // price/sales fields. Hydrate IDs through batch details before filtering/scoring.
-        var discovery = await _discoveryService.DiscoverAsync(cancellationToken).ConfigureAwait(false);
+        var discovery = await _discoveryService.DiscoverAsync(cancellationToken, Volatile.Read(ref _priorityAssetIds)).ConfigureAwait(false);
         var eligible = discovery.Items
             .Where(item => UgcHunterEntryPricePolicy.IsEligiblePrimaryPrice(item.Price))
             .ToArray();

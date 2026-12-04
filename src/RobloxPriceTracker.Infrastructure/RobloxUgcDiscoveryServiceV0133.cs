@@ -105,6 +105,11 @@ public sealed class RobloxUgcDiscoveryService
     }
 
     private sealed record DiscoveryIdSet(long[] Ids, int FeedsUsed, int PagesUsed, bool FromCache, bool IsPartial);
+    private sealed record FeedResume(Uri Endpoint, string Cursor, int PageIndex, DateTimeOffset StartedAt);
+    private readonly Dictionary<string, FeedResume> _feedResumes = new(StringComparer.Ordinal);
+    private const int MaxPagesPerFeedSweep = 6;
+    private static readonly TimeSpan FeedSweepLifetime = TimeSpan.FromHours(1);
+
     private sealed record HydrationResult(IReadOnlyList<RobloxUgcCatalogCandidate> Items, int Rows, int Requests);
 
     private static readonly DiscoveryFeed[] DiscoveryFeeds =
@@ -175,6 +180,7 @@ public sealed class RobloxUgcDiscoveryService
     private readonly RobloxMarketplaceItemService _marketplaceItems;
     private IReadOnlySet<long> _recentVerifiedIds = new HashSet<long>();
     private readonly bool _expandDiscovery;
+    private readonly TimeProvider _clock;
     private readonly SemaphoreSlim _discoveryGate = new(1, 1);
     private DiscoveryIdSet? _cachedDiscovery;
     private long _categoryRotation;
@@ -183,18 +189,34 @@ public sealed class RobloxUgcDiscoveryService
     private DateTimeOffset _detailsRetryAtUtc;
     private string? _anonymousCsrfToken;
 
-    public RobloxUgcDiscoveryService(HttpClient httpClient, AppLogger logger, bool expandDiscovery = true)
+    public RobloxUgcDiscoveryService(HttpClient httpClient, AppLogger logger, bool expandDiscovery = true, TimeProvider? clock = null)
     {
         _httpClient = httpClient;
         _logger = logger;
         _marketplaceItems = new RobloxMarketplaceItemService(httpClient, logger);
         _expandDiscovery = expandDiscovery;
+        _clock = clock ?? TimeProvider.System;
     }
 
-    public async Task<RobloxUgcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken = default)
+    public async Task<RobloxUgcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken = default,
+        IReadOnlyList<long>? priorityAssetIds = null)
     {
-        var discovery = await GetDiscoveryIdsAsync(cancellationToken).ConfigureAwait(false);
-        if (DateTimeOffset.UtcNow < _detailsRetryAtUtc)
+        var priority = (priorityAssetIds ?? []).Where(id => id > 0).Distinct().Take(8).ToArray();
+        DiscoveryIdSet discovery;
+        try
+        {
+            discovery = await GetDiscoveryIdsAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (RobloxUgcDiscoveryException) when (priority.Length > 0)
+        {
+            // An explicitly known ID does not depend on search. Verification
+            // still respects the separate detail and Marketplace cooldowns.
+            discovery = new([], 0, 0, true, true);
+        }
+        if (priority.Length > 0)
+            discovery = discovery with { Ids = priority.Concat(discovery.Ids).Distinct().Take(MaxDiscoveryIds).ToArray() };
+
+        if (_clock.GetUtcNow() < _detailsRetryAtUtc)
             return new RobloxUgcDiscoveryResult([], discovery.Ids.Length, 0) { IsPartial = true };
         if (discovery.Ids.Length == 0)
         {
@@ -389,19 +411,19 @@ public sealed class RobloxUgcDiscoveryService
     {
         if (!_expandDiscovery)
         {
-            if (DateTimeOffset.UtcNow < _searchRetryAtUtc)
+            if (_clock.GetUtcNow() < _searchRetryAtUtc)
                 return new DiscoveryIdSet([], 0, 0, true, true);
             return await DiscoverIdsFromFeedsAsync(DiscoveryFeeds.Take(1).ToArray(), cancellationToken).ConfigureAwait(false);
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         if (_cachedDiscovery is { } cached && _cachedDiscoveryExpiresAtUtc > now)
             return cached with { FromCache = true };
 
         await _discoveryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            now = DateTimeOffset.UtcNow;
+            now = _clock.GetUtcNow();
             if (_cachedDiscovery is { } insideCached && _cachedDiscoveryExpiresAtUtc > now)
                 return insideCached with { FromCache = true };
 
@@ -415,7 +437,7 @@ public sealed class RobloxUgcDiscoveryService
                 _cachedDiscovery = refreshed with { FromCache = false };
                 // Partial IDs are only discovery hints; all original stock
                 // still needs independent current Marketplace verification.
-                _cachedDiscoveryExpiresAtUtc = DateTimeOffset.UtcNow +
+                _cachedDiscoveryExpiresAtUtc = _clock.GetUtcNow() +
                     (refreshed.IsPartial ? TimeSpan.FromMinutes(1) : DiscoveryCacheDuration);
             }
             return refreshed;
@@ -446,6 +468,22 @@ public sealed class RobloxUgcDiscoveryService
         {
             var activeEndpoint = feed.PrimaryEndpoint;
             string? cursor = null;
+            var pageIndex = 0;
+            var startedAt = _clock.GetUtcNow();
+            // A 429 often lands on page two. Keep the last successful page's
+            // cursor so the next visit covers new ground at the same request rate.
+            if (_expandDiscovery && _feedResumes.TryGetValue(feed.Name, out var resume))
+            {
+                if (startedAt - resume.StartedAt < FeedSweepLifetime)
+                {
+                    activeEndpoint = resume.Endpoint;
+                    cursor = resume.Cursor;
+                    pageIndex = resume.PageIndex;
+                    startedAt = resume.StartedAt;
+                }
+                else
+                    _feedResumes.Remove(feed.Name);
+            }
             var rowsConsidered = 0;
             var producedPage = false;
             var idsFromFeed = new List<long>(feed.Budget);
@@ -460,6 +498,7 @@ public sealed class RobloxUgcDiscoveryService
                 }
                 catch (RobloxUgcDiscoveryException ex) when (
                     page == 0 &&
+                    cursor is null &&
                     feed.FallbackEndpoint is not null &&
                     ex.Kind == RobloxUgcDiscoveryFailureKind.Protocol)
                 {
@@ -501,6 +540,8 @@ public sealed class RobloxUgcDiscoveryService
                         if (pageHits[rowIndex].AssetType > 0)
                             assetTypes[id] = pageHits[rowIndex].AssetType;
                         rowsConsidered++;
+                        // Rank within this scan; older results still get a fair
+                        // hydration chance when their page leads today.
                         var rank = page * 30 + rowIndex + 1;
                         if (!signals.TryGetValue(id, out var signal))
                         {
@@ -515,7 +556,18 @@ public sealed class RobloxUgcDiscoveryService
                             emoteSeen.Add(id)) emoteIds.Add(id);
                     }
 
-                    cursor = GetNextPageCursor(document.RootElement);
+                    var next = GetNextPageCursor(document.RootElement);
+                    pageIndex++;
+                    if (string.Equals(cursor, next, StringComparison.Ordinal) || pageIndex >= MaxPagesPerFeedSweep)
+                        next = null;
+                    cursor = next;
+                    if (_expandDiscovery)
+                    {
+                        if (string.IsNullOrWhiteSpace(cursor))
+                            _feedResumes.Remove(feed.Name);
+                        else
+                            _feedResumes[feed.Name] = new(activeEndpoint, cursor, pageIndex, startedAt);
+                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(cursor) || rowsConsidered >= feed.Budget)
@@ -776,20 +828,20 @@ public sealed class RobloxUgcDiscoveryService
         return token.Length > 0;
     }
 
-    private static TimeSpan? GetRetryAfter(HttpResponseMessage response)
+    private TimeSpan? GetRetryAfter(HttpResponseMessage response)
     {
         if (response.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero) return delta;
         if (response.Headers.RetryAfter?.Date is { } date)
         {
-            var remaining = date - DateTimeOffset.UtcNow;
+            var remaining = date - _clock.GetUtcNow();
             if (remaining > TimeSpan.Zero) return remaining;
         }
         return null;
     }
 
-    private static DateTimeOffset RetryDeadline(TimeSpan delay)
+    private DateTimeOffset RetryDeadline(TimeSpan delay)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         if (delay < TimeSpan.FromMinutes(1)) delay = TimeSpan.FromMinutes(1);
         return delay >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now.Add(delay);
     }
@@ -939,7 +991,7 @@ public static class RobloxUgcCatalogDiscoveryParser
 
     private static DateTimeOffset? ReadCreationDate(JsonElement row)
     {
-        foreach (var field in new[] { "created", "createdAt" })
+        foreach (var field in new[] { "itemCreatedUtc", "created", "createdAt" })
             if (row.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String &&
                 value.TryGetDateTimeOffset(out var date) && date != default && date <= DateTimeOffset.UtcNow)
                 return date.ToUniversalTime();
