@@ -39,6 +39,7 @@ public sealed class WatchlistRow : INotifyPropertyChanged
 
     public ItemKey ItemKey { get; private set; }
     public TrackerItemSnapshot Snapshot { get; private set; } = null!;
+    public TrackedResaleSummary ResaleSummary { get; set; }
     public long AssetId => ItemKey.Id;
     public string AssetIdText => $"Asset {AssetId}";
     public string Name { get => _name; private set => SetField(ref _name, value); }

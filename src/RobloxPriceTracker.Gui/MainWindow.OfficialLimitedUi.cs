@@ -418,10 +418,10 @@ public partial class MainWindow
         return _officialFilterCombo?.SelectedItem?.ToString() switch
         {
             "Hunt candidates" => row.IsHuntCandidate,
-            "Below RAP" => row.DiscountPct is > 0,
-            "High liquidity" => row.Sales7d >= 14,
-            "Price drops" => row.FloorChangePct is <= -.10,
-            "Enriched only" => row.IsEnriched,
+            "Below RAP" => !row.IsStale && row.DiscountPct is > 0,
+            "High liquidity" => !row.IsStale && row.HasRecentSalesCoverage && row.Sales7d >= 14,
+            "Price drops" => !row.IsStale && row.FloorChangePct is <= -.10,
+            "Enriched only" => !row.IsStale && row.IsEnriched,
             _ => true
         };
     }
@@ -477,11 +477,24 @@ public partial class MainWindow
             }
 
             var selectedAsset = (_huntGrid?.SelectedItem as OfficialLimitedRow)?.AssetId;
-            _officialRows.Clear();
-            foreach (var item in scan.Items)
-                _officialRows.Add(new OfficialLimitedRow(item, null));
+            var previous = _officialRows.ToDictionary(x => x.AssetId);
+            var incoming = scan.Items.Select(item => new OfficialLimitedRow(item,
+                previous.TryGetValue(item.AssetId, out var old) ? old.ThumbnailUrl : null)).ToList();
+            if (!scan.DiscoveryComplete)
+            {
+                var seen = incoming.Select(x => x.AssetId).ToHashSet();
+                foreach (var old in previous.Values.Where(x => !seen.Contains(x.AssetId)))
+                {
+                    // Omitted rows are not confirmed removed, but their old
+                    // floor and recommendation must never be treated as live.
+                    old.MarkStale();
+                    incoming.Add(old);
+                    if (incoming.Count >= 180) break;
+                }
+            }
+            KeyedSnapshotReconciler.Apply(_officialRows, incoming, x => x.AssetId);
 
-            if (scan.DiscoveryComplete)
+            if (scan.Items.Count > 0 || scan.DiscoveryComplete)
                 _officialLastRefreshUtc = scan.ObservedAtUtc;
             _officialMarketView?.Refresh();
             _officialHuntView?.Refresh();
@@ -524,6 +537,7 @@ public partial class MainWindow
     {
         foreach (var row in _officialRows)
             row.MarkStale();
+        QueueLiveDropRebuild();
         _officialMarketView?.Refresh();
         _officialHuntView?.Refresh();
         UpdateOfficialHuntInspector();
@@ -720,6 +734,7 @@ public sealed class OfficialLimitedRow : INotifyPropertyChanged
     public int EvidenceScore { get; }
     public int UpsideScore { get; }
     public int RiskScore { get; }
+    public bool IsStale => _stale;
     public string Status => _stale ? "STALE" : _status;
     public string Trend { get; }
     public bool IsHuntCandidate => !_stale && _isHuntCandidate;
@@ -743,8 +758,8 @@ public sealed class OfficialLimitedRow : INotifyPropertyChanged
     public string FloorText => FloorPrice is > 0 ? $"{FloorPrice.Value:N0} R$" : "—";
     public string RapText => Rap is > 0 ? $"{Rap.Value:N0} R$" : "—";
     public string FairValueText => FairValue is > 0 ? $"{FairValue.Value:N0} R$" : "—";
-    public string BuyZoneText => FairValue is > 0 ? $"≤ {Math.Floor(FairValue.Value * .88):N0} R$" : "—";
-    public string DiscountText => DiscountPct is { } value ? value.ToString("+0%;-0%;0%") : "—";
+    public string BuyZoneText => !_stale && FairValue is > 0 ? $"≤ {Math.Floor(FairValue.Value * .88):N0} R$" : "—";
+    public string DiscountText => !_stale && DiscountPct is { } value ? value.ToString("+0%;-0%;0%") : "—";
     public string Sales7dText => HasRecentSalesCoverage ? Sales7d.ToString("0.#") : "—";
     public string Sales30dText => HasComplete30DaySalesCoverage ? Sales30d.ToString("0.#") : "—";
     public string HuntText => !_stale && IsEnriched ? HuntScore.ToString() : "—";
@@ -754,7 +769,7 @@ public sealed class OfficialLimitedRow : INotifyPropertyChanged
     {
         if (_stale) return;
         _stale = true;
-        foreach (var name in new[] { nameof(Status), nameof(IsHuntCandidate), nameof(IsFresh), nameof(HuntText), nameof(EvidenceScoreText) })
+        foreach (var name in new[] { nameof(IsStale), nameof(Status), nameof(IsHuntCandidate), nameof(IsFresh), nameof(HuntText), nameof(EvidenceScoreText), nameof(BuyZoneText), nameof(DiscountText) })
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 }

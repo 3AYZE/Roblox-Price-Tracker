@@ -1,5 +1,12 @@
 # Roblox Price Tracker changelog
 
+## v0.16.0 — UGC-first scanner and steadier refresh
+
+- Open to UGC Limiteds and keep My Items and Settings as the only other main screens.
+- Track Official and UGC Limiteds from My Items. Existing targets, alerts, and history are preserved; saved simulations remain accessible in Settings.
+- Preserve last-seen scanner items when returning to the app or when Roblox returns an incomplete response. Label stale results clearly and remove confirmed sellouts and ineligible reprices.
+- Use the existing verified in-app update channel.
+
 ## v0.15.9 — Complete marketplace answers and fairer scan rotation
 - **Marketplace batches:** A collectible request larger than the endpoint's 40-ID limit was silently truncated, so IDs past the fortieth had no stock row at all. Requests are now split into bounded, sequentially paced batches and every requested ID gets an explicit answer (verified row, or an unverified row explaining why). A rate-limit cooldown skips the remaining batches instead of fanning out requests.
 - **Discovery rotation:** The momentum tail rotated with a fixed stride that collapsed whenever it shared a factor with the tail length, so later scans kept hydrating the same popular-ineligible items while the tail was never reached. The stride now advances by the IDs one scan actually consumes, with a single-step fallback.

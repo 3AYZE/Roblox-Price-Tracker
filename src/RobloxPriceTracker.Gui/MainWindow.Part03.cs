@@ -161,19 +161,30 @@ public partial class MainWindow : Window
         else await StopMonitoringAsync();
     }
 
-    private async void AddItemButton_Click(object sender, RoutedEventArgs e)
+    private async void AddItemButton_Click(object sender, RoutedEventArgs e) =>
+        await TrackAssetAsync();
+
+    private async Task TrackAssetAsync(string? initialItem = null)
     {
         var resumeMonitoring = _monitoringCts is not null;
         if (resumeMonitoring) await StopMonitoringAsync();
 
         try
         {
-            var dialog = new AddItemWindow(_services) { Owner = this };
+            var dialog = new AddItemWindow(_services, initialItem, editExisting: false) { Owner = this };
             if (dialog.ShowDialog() == true)
             {
                 await RefreshAllAsync();
-                WatchlistNav.IsChecked = true;
-                ShowPage("Watchlist");
+                await NavigateCleanAsync(TrackerWorkspacePolicy.MyItemsPage);
+                if (dialog.SavedItemKey is { } savedKey)
+                {
+                    var row = _watchlistView?.Cast<WatchlistRow>().FirstOrDefault(x => x.ItemKey.Equals(savedKey));
+                    if (row is not null)
+                    {
+                        WatchlistGrid.SelectedItem = row;
+                        WatchlistGrid.ScrollIntoView(row);
+                    }
+                }
             }
         }
         finally
@@ -219,12 +230,10 @@ public partial class MainWindow : Window
         WatchlistGrid.SelectedItem = null;
     }
 
-    private async void ViewItemButton_Click(object sender, RoutedEventArgs e) => await OpenSelectedItemDetailsAsync();
-
-    private async void WatchlistGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    private void WatchlistGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (GetDoubleClickedWatchlistRow(WatchlistGrid, e) is { } row)
-            await OpenItemDetailsAsync(row);
+            OpenUrl($"https://www.roblox.com/catalog/{row.AssetId}");
     }
 
     private async void DashboardWatchlistList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
@@ -242,12 +251,6 @@ public partial class MainWindow : Window
         return current is DataGridRow dataGridRow && dataGridRow.Item is WatchlistRow row
             ? row
             : null;
-    }
-
-    private async Task OpenSelectedItemDetailsAsync()
-    {
-        if (WatchlistGrid.SelectedItem is not WatchlistRow row) return;
-        await OpenItemDetailsAsync(row);
     }
 
     private async Task OpenItemDetailsAsync(WatchlistRow row)
@@ -268,12 +271,22 @@ public partial class MainWindow : Window
     private void WatchlistGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var selected = WatchlistGrid.SelectedItem is WatchlistRow;
-        ViewItemButton.IsEnabled = selected;
         EditTargetButton.IsEnabled = selected;
         OpenRobloxButton.IsEnabled = selected;
         RemoveItemButton.IsEnabled = selected;
-        WatchlistSelectionHint.Text = selected && WatchlistGrid.SelectedItem is WatchlistRow row
-            ? $"Selected: {row.Name} · {row.CurrentPrice} · {row.TargetDistance}"
-            : "Select an item to view details or change its target.";
+        UpdateWatchlistSelectionHint();
+    }
+
+    private void UpdateWatchlistSelectionHint()
+    {
+        if (WatchlistGrid.SelectedItem is not WatchlistRow row)
+        {
+            WatchlistSelectionHint.Text = "Select an item to open it on Roblox or edit its resale target.";
+            return;
+        }
+
+        var rap = row.ResaleSummary.Rap is { } average ? $"{average:N0} R$" : "—";
+        var sales = row.ResaleSummary.CompletedSales7d is { } total ? $"{total:N0}" : "—";
+        WatchlistSelectionHint.Text = $"{row.Name} · RAP {rap} · 7-day sales {sales}";
     }
 }

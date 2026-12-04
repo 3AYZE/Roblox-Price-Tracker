@@ -41,6 +41,16 @@ public static class UgcActiveStockPolicy
         return null;
     }
 
+    // A failed or incomplete quote (including a synthetic error row) is not a
+    // withdrawal. Only matching, usable Marketplace evidence can prove one.
+    public static bool IsConfirmedWithdrawal(long assetId, string? collectibleId,
+        RobloxMarketplaceItemData quote) =>
+        quote.IsAvailable && quote.VerifiedAtUtc is not null && quote.AssetId == assetId &&
+        !string.IsNullOrWhiteSpace(collectibleId) &&
+        string.Equals(quote.CollectibleItemId, collectibleId, StringComparison.OrdinalIgnoreCase) &&
+        (quote.UnitsAvailable == 0 || (!string.IsNullOrWhiteSpace(quote.SaleLocationType) &&
+            !quote.SaleLocationType.StartsWith("Shop", StringComparison.OrdinalIgnoreCase)));
+
     public readonly record struct DepletionObservation(
         long? Remaining, long? Total, DateTimeOffset AtUtc, bool Verified);
 

@@ -64,7 +64,7 @@ public partial class MainWindow
         if (e.Action == NotifyCollectionChangedAction.Reset)
             _hunterPriceSpikeHidden.Clear();
 
-        if (e.NewItems is not null)
+        if (e.NewItems is not null && e.Action != NotifyCollectionChangedAction.Move)
         {
             foreach (var value in e.NewItems)
             {

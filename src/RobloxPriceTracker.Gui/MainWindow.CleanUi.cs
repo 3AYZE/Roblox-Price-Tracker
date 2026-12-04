@@ -22,13 +22,11 @@ public partial class MainWindow
 {
     private bool _cleanUiInitialized;
     private bool _cleanSyncingSidebar;
-    private string _cleanCurrentPage = "Dashboard";
+    private string _cleanCurrentPage = TrackerWorkspacePolicy.HomePage;
     private int _cleanNavigationVersion;
     private Border? _cleanWorkspaceBar;
-    private StackPanel? _cleanWorkspaceTabs;
     private StackPanel? _cleanWorkspaceActions;
-    private TextBlock? _cleanWorkspaceLabel;
-    private Button? _cleanTrackAssetButton;
+    private RowDefinition? _cleanWorkspaceRow;
     private Border? _cleanHunterEmpty;
     private Border? _cleanPortfolioEmpty;
     private Border? _cleanHuntEmpty;
@@ -50,7 +48,6 @@ public partial class MainWindow
         ConfigureCleanEmptyStates();
         ConfigureCleanInspectorBehavior();
         ConfigureCleanPageObservers();
-        FindCleanHeaderActions();
         UpdateCleanEmptyStates();
         SyncCleanUiFromVisiblePage();
     }
@@ -65,16 +62,15 @@ public partial class MainWindow
         ReportsNav.Checked -= ReportsNav_Checked;
         SettingsNav.Checked -= SettingsNav_Checked;
 
-        DashboardNav.Content = "Discover";
+        DashboardNav.Content = "UGC Limiteds";
         WatchlistNav.Content = "My Items";
-        ReportsNav.Content = "Research";
+        ReportsNav.Visibility = Visibility.Collapsed;
         SettingsNav.Content = "Settings";
         AlertsNav.Visibility = Visibility.Collapsed;
 
         DashboardNav.Checked += CleanDiscoverNav_Checked;
         WatchlistNav.Checked += CleanMyItemsNav_Checked;
         AlertsNav.Checked += CleanHiddenAlertsNav_Checked;
-        ReportsNav.Checked += CleanResearchNav_Checked;
         SettingsNav.Checked += CleanSettingsNav_Checked;
 
         foreach (var label in navStack.Children.OfType<TextBlock>())
@@ -108,7 +104,7 @@ public partial class MainWindow
 
     private async void CleanDiscoverNav_Checked(object sender, RoutedEventArgs e)
     {
-        if (IsLoaded && !_cleanSyncingSidebar) await NavigateCleanAsync("Dashboard");
+        if (IsLoaded && !_cleanSyncingSidebar) await NavigateCleanAsync(TrackerWorkspacePolicy.HomePage);
     }
 
     private async void CleanMyItemsNav_Checked(object sender, RoutedEventArgs e)
@@ -119,11 +115,6 @@ public partial class MainWindow
     private async void CleanHiddenAlertsNav_Checked(object sender, RoutedEventArgs e)
     {
         if (IsLoaded && !_cleanSyncingSidebar) await NavigateCleanAsync("Alerts");
-    }
-
-    private async void CleanResearchNav_Checked(object sender, RoutedEventArgs e)
-    {
-        if (IsLoaded && !_cleanSyncingSidebar) await NavigateCleanAsync("Analyzer");
     }
 
     private async void CleanSettingsNav_Checked(object sender, RoutedEventArgs e)
@@ -229,111 +220,39 @@ public partial class MainWindow
         Panel.SetZIndex(_cleanWorkspaceBar, 30);
         shell.Children.Add(_cleanWorkspaceBar);
 
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _cleanWorkspaceBar.Child = grid;
-
-        _cleanWorkspaceLabel = new TextBlock
-        {
-            Text = "DISCOVER",
-            Foreground = TerminalMuted,
-            FontSize = 8.3,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 18, 0)
-        };
-        grid.Children.Add(_cleanWorkspaceLabel);
-
-        _cleanWorkspaceTabs = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Stretch
-        };
-        Grid.SetColumn(_cleanWorkspaceTabs, 1);
-        grid.Children.Add(_cleanWorkspaceTabs);
-
+        _cleanWorkspaceRow = shell.RowDefinitions[1];
         _cleanWorkspaceActions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center
         };
-        Grid.SetColumn(_cleanWorkspaceActions, 2);
-        grid.Children.Add(_cleanWorkspaceActions);
+        _cleanWorkspaceBar.Child = _cleanWorkspaceActions;
     }
 
     private void RenderCleanWorkspaceBar(string page)
     {
-        if (_cleanWorkspaceTabs is null || _cleanWorkspaceActions is null || _cleanWorkspaceLabel is null) return;
-        _cleanWorkspaceTabs.Children.Clear();
+        if (_cleanWorkspaceBar is null || _cleanWorkspaceRow is null || _cleanWorkspaceActions is null) return;
+        var show = page is TrackerWorkspacePolicy.SettingsPage or TrackerWorkspacePolicy.SavedSimulationsPage;
+        _cleanWorkspaceBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        _cleanWorkspaceRow.Height = new GridLength(show ? 44 : 0);
         _cleanWorkspaceActions.Children.Clear();
-
-        var section = CleanSectionFor(page);
-        _cleanWorkspaceLabel.Text = section switch
-        {
-            "Discover" => "DISCOVER",
-            "MyItems" => "MY ITEMS",
-            "Research" => "RESEARCH",
-            _ => "SETTINGS"
-        };
-
-        IReadOnlyList<(string Label, string Page)> tabs = section switch
-        {
-            "Discover" => new (string, string)[]
-            {
-                ("Overview", "Dashboard"),
-                ("Official Limiteds", "OfficialDrops"),
-                ("Official Hunt", "Hunt"),
-                ("UGC Limiteds", "UgcDrops")
-            },
-            "MyItems" => new (string, string)[]
-            {
-                ("Tracker", "Watchlist"),
-                ("Portfolio", "Portfolio")
-            },
-            "Research" => new (string, string)[]
-            {
-                ("Item Details", "Analyzer"),
-                ("Price History", "Reports")
-            },
-            _ => Array.Empty<(string Label, string Page)>()
-        };
-
-        foreach (var (label, target) in tabs)
-            _cleanWorkspaceTabs.Children.Add(CreateCleanWorkspaceTab(label, target, target == page));
-
-        if (section == "Settings")
+        if (page == TrackerWorkspacePolicy.SettingsPage)
         {
             _cleanWorkspaceActions.Children.Add(CreateCleanSmallAction("OPEN DATA FOLDER", (_, _) => OpenCleanDataFolder()));
             var backup = CreateCleanSmallAction("BACKUP NOW", async (_, _) => await CreateCleanManualBackupAsync());
             backup.Margin = new Thickness(7, 0, 0, 0);
             _cleanWorkspaceActions.Children.Add(backup);
+            var saved = CreateCleanSmallAction("SAVED SIMULATIONS",
+                async (_, _) => await NavigateCleanAsync(TrackerWorkspacePolicy.SavedSimulationsPage));
+            saved.Margin = new Thickness(7, 0, 0, 0);
+            _cleanWorkspaceActions.Children.Add(saved);
         }
-    }
-
-    private Border CreateCleanWorkspaceTab(string label, string targetPage, bool active)
-    {
-        var border = new Border
+        else if (page == TrackerWorkspacePolicy.SavedSimulationsPage)
         {
-            BorderBrush = active ? TerminalBlue : Brushes.Transparent,
-            BorderThickness = new Thickness(0, 0, 0, 2),
-            Margin = new Thickness(0, 0, 4, 0)
-        };
-        var button = new Button
-        {
-            Content = label,
-            Style = (Style)FindResource("CleanWorkspaceTabButtonStyle"),
-            Foreground = active ? TerminalText : TerminalMuted,
-            FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
-            Height = 43,
-            Padding = new Thickness(11, 0, 11, 0),
-            VerticalAlignment = VerticalAlignment.Stretch
-        };
-        button.Click += async (_, _) => await NavigateCleanAsync(targetPage);
-        border.Child = button;
-        return border;
+            _cleanWorkspaceActions.Children.Add(CreateCleanSmallAction("BACK TO SETTINGS",
+                async (_, _) => await NavigateCleanAsync(TrackerWorkspacePolicy.SettingsPage)));
+        }
     }
 
     private Button CreateCleanSmallAction(string label, RoutedEventHandler handler)
@@ -351,54 +270,14 @@ public partial class MainWindow
 
     private async Task NavigateCleanAsync(string page)
     {
+        page = TrackerWorkspacePolicy.Normalize(page);
         var navigationVersion = ++_cleanNavigationVersion;
-        HideOfficialLimitedPages();
-
-        switch (page)
-        {
-            case "Hunt":
-                ShowPage("Hunt");
-                ShowOfficialLimitedPage(hunt: true);
-                SetOfficialPageHeader("Official Hunt", "Roblox Limited opportunities that currently pass the value, liquidity, and evidence checks.");
-                if (_officialLastRefreshUtc is null || DateTimeOffset.UtcNow - _officialLastRefreshUtc > TimeSpan.FromMinutes(2))
-                    await RefreshOfficialLimitedAsync(silent: _officialRows.Count > 0);
-                break;
-            case "OfficialMarket":
-                ShowPage("OfficialMarket");
-                ShowOfficialLimitedPage(hunt: false);
-                SetOfficialPageHeader("Official Market", "Browse Roblox-published Limiteds. Double-click an item for the full Analyzer.");
-                if (_officialLastRefreshUtc is null || DateTimeOffset.UtcNow - _officialLastRefreshUtc > TimeSpan.FromMinutes(2))
-                    await RefreshOfficialLimitedAsync(silent: _officialRows.Count > 0);
-                break;
-            case "OfficialDrops":
-                SetLiveDropScope("Official");
-                ShowPage("OfficialDrops");
-                SyncCleanUi(page);
-                await RefreshLiveDropsAsync(force: false);
-                break;
-            case "UgcDrops":
-                SetLiveDropScope("UGC");
-                ShowPage("UgcDrops");
-                SyncCleanUi(page);
-                await RefreshLiveDropsAsync(force: false);
-                break;
-            case "Hunter":
-                ShowPage("Hunter");
-                if (_hunterLastRefreshUtc is null || DateTimeOffset.UtcNow - _hunterLastRefreshUtc > TimeSpan.FromSeconds(45))
-                    await RefreshHunterAsync(silent: _hunterRows.Count > 0);
-                break;
-            case "Portfolio":
-                ShowPage("Portfolio");
-                await RefreshPaperPortfolioAsync();
-                break;
-            case "Analyzer":
-                ShowPage("Analyzer");
-                _analyzerInput?.Focus();
-                break;
-            default:
-                ShowPage(page);
-                break;
-        }
+        ShowPage(page);
+        SyncCleanUi(page);
+        if (page == TrackerWorkspacePolicy.HomePage && IsVisible && WindowState != WindowState.Minimized)
+            await RefreshLiveDropsAsync(force: false);
+        else if (page == TrackerWorkspacePolicy.SavedSimulationsPage)
+            await RefreshPaperPortfolioAsync();
 
         if (navigationVersion == _cleanNavigationVersion)
             SyncCleanUi(page);
@@ -452,6 +331,7 @@ public partial class MainWindow
 
     private void SyncCleanUi(string page)
     {
+        page = TrackerWorkspacePolicy.Normalize(page);
         _cleanCurrentPage = page;
         SyncCleanSidebar(page);
         RenderCleanWorkspaceBar(page);
@@ -462,11 +342,10 @@ public partial class MainWindow
 
     private void SyncCleanSidebar(string page)
     {
-        var target = CleanSectionFor(page) switch
+        var target = TrackerWorkspacePolicy.Normalize(page) switch
         {
-            "Discover" => DashboardNav,
-            "MyItems" => WatchlistNav,
-            "Research" => ReportsNav,
+            TrackerWorkspacePolicy.HomePage => DashboardNav,
+            TrackerWorkspacePolicy.MyItemsPage => WatchlistNav,
             _ => SettingsNav
         };
 
@@ -476,37 +355,15 @@ public partial class MainWindow
         finally { _cleanSyncingSidebar = false; }
     }
 
-    private static string CleanSectionFor(string page) => page switch
-    {
-        "Dashboard" or "Hunt" or "OfficialMarket" or "Hunter" or "OfficialDrops" or "UgcDrops" => "Discover",
-        "Watchlist" or "Portfolio" or "Alerts" => "MyItems",
-        "Analyzer" or "Reports" => "Research",
-        _ => "Settings"
-    };
-
     private void ApplyCleanPageHeader(string page)
     {
-        (PageTitleText.Text, PageSubtitleText.Text) = page switch
+        (PageTitleText.Text, PageSubtitleText.Text) = TrackerWorkspacePolicy.Normalize(page) switch
         {
-            "Dashboard" => ("Discover", "Find worthwhile Roblox Limited and UGC opportunities without mixing the two markets."),
-            "Hunt" => ("Official Hunt", "Only Roblox Limiteds that currently pass the value, liquidity, and evidence checks."),
-            "OfficialMarket" => ("Official Market", "Browse Roblox-published Limiteds with the essential market numbers."),
-            "Hunter" => ("UGC Hunter", "Find active UGC Limited drops with resale potential and reasonable entry risk."),
-            "OfficialDrops" => ("Official Limiteds", "Roblox-published Limiteds, resale floors, RAP, liquidity and opportunities."),
-            "UgcDrops" => ("UGC Limiteds", "Verified original-stock accessories, emotes and animation packs only. Resale stock excluded."),
-            "Watchlist" => ("Tracker", "Your saved Limiteds, current prices, targets, and monitoring status."),
-            "Portfolio" => ("Portfolio", "Paper positions used to validate ideas without spending Robux."),
-            "Alerts" => ("Alerts", "Only price and target events that need attention."),
-            "Analyzer" => ("Item Details", "Explore the selected item's market data, model, and source evidence."),
-            "Reports" => ("Price History", "Historical prices and forecast context for tracked items."),
-            _ => ("Settings", "Monitoring, notifications, application behavior, and local data.")
+            TrackerWorkspacePolicy.HomePage => ("UGC Limiteds", "Creator prices and original stock. Last-seen listings are not live."),
+            TrackerWorkspacePolicy.MyItemsPage => ("My Items", "Track resale prices and targets for Official or UGC Limiteds."),
+            TrackerWorkspacePolicy.SavedSimulationsPage => ("Saved Simulations", "Paper positions previously saved on this computer."),
+            _ => ("Settings", "Monitoring, notifications, updates, and local data.")
         };
-    }
-
-    private void FindCleanHeaderActions()
-    {
-        _cleanTrackAssetButton = FindVisualChildren<Button>(this)
-            .FirstOrDefault(button => string.Equals(button.Content?.ToString(), "+ TRACK ASSET", StringComparison.OrdinalIgnoreCase));
     }
 
     private void UpdateCleanHeaderActions(string page)
@@ -514,8 +371,7 @@ public partial class MainWindow
         var tracker = page == "Watchlist";
         MonitoringButton.Visibility = tracker ? Visibility.Visible : Visibility.Collapsed;
         CheckNowButton.Visibility = tracker ? Visibility.Visible : Visibility.Collapsed;
-        if (_cleanTrackAssetButton is not null)
-            _cleanTrackAssetButton.Visibility = tracker ? Visibility.Visible : Visibility.Collapsed;
+        TrackAssetHeaderButton.Visibility = tracker ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ApplyCleanTables()

@@ -37,8 +37,8 @@ public sealed class LiveDropRow : INotifyPropertyChanged
         Bundle is { PrimaryMarketVerified: true } ? Bundle.OriginalUnitsAvailable : null;
     public string StockLeft => OriginalUnitsLeft is > 0
         ? Ugc?.TotalSupply is > 0
-            ? $"{OriginalUnitsLeft:N0}/{Ugc.TotalSupply:N0} left"
-            : $"{OriginalUnitsLeft:N0} left"
+            ? $"{OriginalUnitsLeft:N0}/{Ugc.TotalSupply:N0}" + (IsLastSeen ? " last seen" : " left")
+            : $"{OriginalUnitsLeft:N0}" + (IsLastSeen ? " last seen" : " left")
         : "—";
     public double RemainingStockRatio => Ugc?.TotalSupply is > 0 && OriginalUnitsLeft is > 0
         ? (double)OriginalUnitsLeft.Value / Ugc.TotalSupply.Value : double.MaxValue;
@@ -50,6 +50,7 @@ public sealed class LiveDropRow : INotifyPropertyChanged
     public string Evidence { get; init; } = "";
     public string Explanation { get; init; } = "";
     public string RobloxUrl { get; init; } = "";
+    public bool IsLastSeen { get; init; }
     public bool IsOpportunity { get; init; }
     public bool IsEmote { get; init; }
     public bool IsVerifiedSpecialMaterial { get; init; }
@@ -90,10 +91,8 @@ public partial class MainWindow
     private TextBlock? _liveDropInspectorMeta;
     private TextBlock? _liveDropInspectorPrices;
     private TextBlock? _liveDropInspectorEvidence;
-    private TextBlock? _liveDropInspectorReason;
     private Button? _liveDropOpenButton;
-    private Button? _liveDropAnalyzeButton;
-    private Button? _liveDropPaperButton;
+    private Button? _liveDropTrackButton;
     private RobloxAnimationBundleResearchService? _liveBundleResearch;
     private DateTimeOffset? _liveBundleScanUtc;
     private DispatcherTimer? _liveDropTimer;
@@ -128,19 +127,29 @@ public partial class MainWindow
         _liveDropTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         _liveDropTimer.Tick += async (_, _) =>
         {
-            if (_liveDropPage?.Visibility != Visibility.Visible) return;
-            // Expired stock is removed from the active view even if Roblox is down.
-            UpdateLiveDropVisibleRows();
+            if (_liveDropPage?.IsVisible != true || WindowState == WindowState.Minimized) return;
+            // Paint last-seen data before waiting for any network work.
+            RebuildLiveDropRows();
             await RefreshLiveDropsAsync(force: false);
         };
         _liveDropTimer.Start();
+        Activated += async (_, _) =>
+        {
+            if (_liveDropScope != "UGC" || _liveDropPage?.IsVisible != true ||
+                WindowState == WindowState.Minimized) return;
+            RebuildLiveDropRows();
+            await RefreshLiveDropsAsync(force: false);
+        };
     }
 
     private void SetLiveDropPageVisibility(string page)
     {
         if (_liveDropPage is not null)
+        {
             _liveDropPage.Visibility = page is "UgcDrops" or "OfficialDrops"
                 ? Visibility.Visible : Visibility.Collapsed;
+            if (page == "UgcDrops") RebuildLiveDropRows();
+        }
     }
 
     private void SetLiveDropScope(string scope)
@@ -223,8 +232,9 @@ public partial class MainWindow
             _liveDropStatus.Text = _officialLastRefreshUtc is { } last
                 ? $"Roblox-published Limiteds · Updated {last.ToLocalTime():h:mm tt} · " +
                   $"{_officialRows.Count:N0} items · " +
-                  $"RAP {_officialRows.Count(x => x.Rap is > 0):N0} · " +
-                  $"7D {_officialRows.Count(x => x.HasRecentSalesCoverage):N0} verified"
+                  $"RAP {_officialRows.Count(x => !x.IsStale && x.Rap is > 0):N0} · " +
+                  $"7D {_officialRows.Count(x => !x.IsStale && x.HasRecentSalesCoverage):N0} verified" +
+                  (_officialRows.Any(x => x.IsStale) ? $" · {_officialRows.Count(x => x.IsStale):N0} stale" : "")
                 : "Roblox-published Limiteds · Refresh to load resale prices, RAP and sales";
         }
         else
@@ -249,7 +259,7 @@ public partial class MainWindow
             _liveDropStatus.Text = verified == 0
                 ? (_hunterRefreshInProgress ? "Refreshing UGC original stock…" :
                     _hunterRefreshFailed || _hunterScanPartial ? "UGC verification incomplete · retry later" :
-                    _hunterRows.Count > 0 ? "Previous stock verification expired · refreshing availability" :
+                    _hunterRows.Count > 0 ? "Showing last-seen listings · stock is not verified live" :
                     "No verified in-stock UGC Limiteds found")
                 : $"Verified original-stock listings: {verified:N0} · " +
                   (_hunterLastRefreshUtc is { } last ? $"Last scan {last.ToLocalTime():h:mm tt}" : "Refresh to scan") +
@@ -501,7 +511,6 @@ public partial class MainWindow
         _liveDropInspectorMeta = LiveDropDetail(details, 10);
         _liveDropInspectorPrices = LiveDropDetail(details, 11);
         _liveDropInspectorEvidence = LiveDropDetail(details, 10);
-        _liveDropInspectorReason = LiveDropDetail(details, 10);
 
         _liveDropOpenButton = new Button
         {
@@ -513,25 +522,20 @@ public partial class MainWindow
         _liveDropOpenButton.Click += (_, _) => OpenLiveDropOnRoblox();
         details.Children.Add(_liveDropOpenButton);
 
-        _liveDropAnalyzeButton = new Button
+        _liveDropTrackButton = new Button
         {
-            Content = "ANALYZE ASSET",
+            Content = "TRACK",
+            ToolTip = "Set a resale price alert in My Items.",
             Style = (Style)FindResource("SecondaryButtonStyle"),
             IsEnabled = false,
             Margin = new Thickness(0, 8, 0, 0)
         };
-        _liveDropAnalyzeButton.Click += async (_, _) => await AnalyzeLiveDropAsync();
-        details.Children.Add(_liveDropAnalyzeButton);
-
-        _liveDropPaperButton = new Button
+        _liveDropTrackButton.Click += async (_, _) =>
         {
-            Content = "PAPER ENTRY",
-            Style = (Style)FindResource("SecondaryButtonStyle"),
-            IsEnabled = false,
-            Margin = new Thickness(0, 8, 0, 0)
+            if (_liveDropGrid?.SelectedItem is LiveDropRow { IsBundle: false } row)
+                await TrackAssetAsync(row.Id.ToString(CultureInfo.InvariantCulture));
         };
-        _liveDropPaperButton.Click += async (_, _) => await PaperEnterLiveDropAsync();
-        details.Children.Add(_liveDropPaperButton);
+        details.Children.Add(_liveDropTrackButton);
 
         return root;
     }
@@ -626,7 +630,8 @@ public partial class MainWindow
     private void RebuildLiveDropRows()
     {
         var prior = _liveDropGrid?.SelectedItem as LiveDropRow;
-        var all = _hunterRows.Select(FromUgc)
+        var now = DateTimeOffset.UtcNow;
+        var all = _hunterRows.Select(x => FromUgc(x, now))
             .Concat(_officialRows.Select(FromOfficial))
             .Concat(_liveBundles.Select(FromBundle))
             .ToArray();
@@ -636,7 +641,9 @@ public partial class MainWindow
             (old, next) => ReferenceEquals(old.Ugc, next.Ugc) &&
                            ReferenceEquals(old.Official, next.Official) &&
                            ReferenceEquals(old.Bundle, next.Bundle) &&
-                           old.ThumbnailUrl == next.ThumbnailUrl);
+                           old.ThumbnailUrl == next.ThumbnailUrl &&
+                           old.Status == next.Status && old.IsOpportunity == next.IsOpportunity &&
+                           old.IsLastSeen == next.IsLastSeen);
         UpdateLiveDropVisibleRows();
         if (_liveDropGrid is not null)
         {
@@ -648,11 +655,11 @@ public partial class MainWindow
         UpdateLiveDropInspector();
     }
 
-    private static LiveDropRow FromUgc(UgcHunterItem item)
+    private static LiveDropRow FromUgc(UgcHunterItem item, DateTimeOffset now)
     {
-        // Reuse the same investment gates as the overview board; don't invent
-        // a second and potentially contradictory definition of a qualified deal.
-        var eligible = IsUgcBoardCandidate(item);
+        var lastSeen = item.PrimaryMarketVerified &&
+            !UgcActiveStockPolicy.IsActiveSnapshot(true, item.UnitsAvailable, item.Price, item.ObservedAtUtc, now);
+        var eligible = !lastSeen && IsUgcBoardCandidate(item);
         return new LiveDropRow
         {
             Id = item.AssetId, Name = item.Name, Creator = item.CreatorName,
@@ -665,29 +672,31 @@ public partial class MainWindow
             IsVerifiedSpecialMaterial = item.MaterialClass is
                 UgcCategoryPrimaryPricePolicy.Emissive or UgcCategoryPrimaryPricePolicy.Pbr,
             ThumbnailUrl = item.ThumbnailUrl,
-            OriginalPrice = item.PrimaryMarketVerified ? $"{item.Price:N0} R$" : "—",
+            OriginalPrice = item.PrimaryMarketVerified
+                ? $"{item.Price:N0} R$" + (lastSeen ? " last seen" : "") : "—",
             CatalogQuote = item.PrimaryMarketVerified ? "—" : $"{item.Price:N0} R$",
             PriceDisplay = UgcScannerPriceVisibilityPolicy.DisplayQuote(
                 item.PrimaryMarketVerified ? (int?)item.Price : null,
                 item.PrimaryMarketVerified ? null : (int?)item.Price),
             QuotedPrice = item.Price, PrimaryVerified = item.PrimaryMarketVerified,
-            ResaleAsk = item.CurrentResaleFloor is > 0 ? item.CurrentResaleText : "Unavailable",
-            Score = item.PrimaryMarketVerified && item.Recommendation != "DATA REVIEW" &&
+            ResaleAsk = !lastSeen && item.CurrentResaleFloor is > 0 ? item.CurrentResaleText : "Unavailable",
+            Score = !lastSeen && item.PrimaryMarketVerified && item.Recommendation != "DATA REVIEW" &&
                     !item.IsExcludedPriceDistortion && item.IsGoodBuyingPrice ? item.ResalePotentialText : "—",
-            Status = item.IsExcludedPriceDistortion ? "EXCLUDED"
+            Status = lastSeen ? "LAST SEEN · NOT LIVE" : item.IsExcludedPriceDistortion ? "EXCLUDED"
                 : !item.PrimaryMarketVerified ? "CATALOG ONLY"
                 : item.BuyingPriceClassification == UgcCategoryBuyingPricePolicy.Above ? item.BuyingPriceText
                 : !item.IsGoodBuyingPrice ? "DATA REVIEW"
                 : eligible ? "OPPORTUNITY"
                 : item.Recommendation,
-            Evidence = item.PrimaryMarketVerified
-                ? $"Purchasable original stock verified · {item.MaterialText}"
+            Evidence = lastSeen
+                ? $"Original stock last verified {item.ObservedAtUtc.ToLocalTime():g}. Current price and availability are unknown."
+                : item.PrimaryMarketVerified ? $"Purchasable original stock verified · {item.MaterialText}"
                 : "Catalog price is only a quote; original stock not verified and no buy recommendation",
             Explanation = $"PRICE INTEGRITY {item.PriceIntegrityText}\n{item.PriceIntegrityExplanation}\n" +
                 $"{item.BuyingPriceText}\n{item.BuyingPriceExplanation}\n" +
                 string.Join("\n", item.Reasons.Take(2)),
             RobloxUrl = $"https://www.roblox.com/catalog/{item.AssetId}",
-            Ugc = item, IsOpportunity = eligible,
+            Ugc = item, IsLastSeen = lastSeen, IsOpportunity = eligible,
             ScoreRank = eligible ? (int)item.ResalePotentialScore : 0
         };
     }
@@ -702,9 +711,10 @@ public partial class MainWindow
         ResaleAsk = item.FloorText,
         Score = item.IsEnriched ? item.HuntText : "—",
         Status = item.IsHuntCandidate ? "OPPORTUNITY" : item.Status,
-        Evidence = item.IsEnriched
-            ? $"Resale floor {item.FloorText} · RAP {item.RapText} · 7d sales {item.Sales7dText}"
-            : "Resale data incomplete",
+        Evidence = item.IsStale ? "Previous observation · stale; not a current deal"
+            : item.IsEnriched
+                ? $"Resale floor {item.FloorText} · RAP {item.RapText} · 7d sales {item.Sales7dText}"
+                : "Resale data incomplete",
         Explanation = item.ReasonText,
         RobloxUrl = $"https://www.roblox.com/catalog/{item.AssetId}",
         Official = item,
@@ -747,7 +757,7 @@ public partial class MainWindow
     {
         if (value is not LiveDropRow row ||
             !LiveDropScopePolicy.Accepts(_liveDropScope, row.Kind) ||
-            !IsLiveDropOriginalStockCurrent(row)) return false;
+            (row.Ugc is null && !IsLiveDropOriginalStockCurrent(row))) return false;
         var query = _liveDropSearch?.Text.Trim() ?? "";
         if (!string.IsNullOrWhiteSpace(query) &&
             !row.Name.Contains(query, StringComparison.OrdinalIgnoreCase) &&
@@ -755,7 +765,8 @@ public partial class MainWindow
             !row.Id.ToString(CultureInfo.InvariantCulture).Contains(query, StringComparison.Ordinal))
             return false;
 
-        if (_liveDropOnlyOpportunities?.IsChecked == true && !row.IsOpportunity)
+        if (_liveDropOnlyOpportunities?.IsChecked == true &&
+            (!row.IsOpportunity || !IsLiveDropOriginalStockCurrent(row)))
             return false;
 
         var filter = _liveDropTypeFilter?.SelectedItem?.ToString();
@@ -763,9 +774,9 @@ public partial class MainWindow
         {
             return filter switch
             {
-                "Below RAP" => row.Official?.DiscountPct is > 0,
-                "High liquidity" => row.Official?.Sales7d is >= 14,
-                "Price drops" => row.Official?.FloorChangePct is <= -0.10,
+                "Below RAP" => row.Official is { IsStale: false, DiscountPct: > 0 },
+                "High liquidity" => row.Official is { IsStale: false, HasRecentSalesCoverage: true, Sales7d: >= 14 },
+                "Price drops" => row.Official is { IsStale: false, FloorChangePct: <= -0.10 },
                 _ => true
             };
         }
@@ -813,6 +824,9 @@ public partial class MainWindow
         if (_restoringLiveDropFilters || _liveDropView is null) return;
         var option = _liveDropSort?.SelectedItem?.ToString() ?? "Best matches";
         _liveDropView.SortDescriptions.Clear();
+        if (_liveDropScope == "UGC")
+            _liveDropView.SortDescriptions.Add(new SortDescription(
+                nameof(LiveDropRow.IsLastSeen), ListSortDirection.Ascending));
         switch (option)
         {
             case "Lowest price":
@@ -885,13 +899,16 @@ public partial class MainWindow
         }
         if (_liveDropCount is not null)
         {
-            var visible = _liveDropView?.Cast<object>().Count() ?? 0;
+            var shown = _liveDropView?.Cast<LiveDropRow>().ToArray() ?? [];
+            var visible = shown.Length;
             var packs = _liveDropTypeFilter?.SelectedItem?.ToString() == "Animation Packs";
             var available = _liveDropRows.Count(x =>
                 LiveDropScopePolicy.Accepts(_liveDropScope, x.Kind) &&
                 (_liveDropScope != "UGC" || x.IsBundle == packs) &&
-                IsLiveDropOriginalStockCurrent(x));
-            _liveDropCount.Text = $"{visible:N0} shown / {available:N0} total";
+                (x.Ugc is not null || IsLiveDropOriginalStockCurrent(x)));
+            var cached = shown.Count(x => x.IsLastSeen);
+            _liveDropCount.Text = $"{visible:N0} shown / {available:N0} total" +
+                (cached > 0 ? $" · {cached:N0} last seen" : "");
             if (_liveDropScope == "UGC" && visible == 0)
                 _liveDropCount.Text += available > 0
                     ? (_liveDropOnlyOpportunities?.IsChecked == true ? " · No qualified matches" : " · No affordable/filter matches")
@@ -911,23 +928,18 @@ public partial class MainWindow
         if (_liveDropInspectorPrices is not null)
             _liveDropInspectorPrices.Text = row is null ? ""
                 : row.Official is not null
-                    ? $"Lowest resale ask: {row.ResaleAsk}\nRAP: {row.Rap}\n7-day sales: {row.Sales7d}\nScore: {row.Score}\n{row.Status}"
-                    : $"Original price: {row.OriginalPrice}\nOriginal stock left: {row.StockLeft}\nResale seller ask: {row.ResaleAsk}\nMarket score: {row.Score}\n{row.Status}";
+                    ? $"Resale: {row.ResaleAsk}\nRAP: {row.Rap}\n7-day sales: {row.Sales7d}"
+                    : $"Creator price: {row.OriginalPrice}\nOriginal stock: {row.StockLeft}";
         if (_liveDropInspectorEvidence is not null)
-            _liveDropInspectorEvidence.Text = row is null ? "" : $"EVIDENCE\n{row.Evidence}";
-        if (_liveDropInspectorReason is not null)
-            _liveDropInspectorReason.Text = row is null ? "" : $"DETAILS\n{row.Explanation}";
+            _liveDropInspectorEvidence.Text = row is null ? ""
+                : row.IsLastSeen ? "Last seen. Current price and stock are not verified."
+                : row.IsBundle ? "Research-only bundle. Cannot be tracked."
+                : row.PrimaryVerified ? "Original stock verified." : "";
         if (_liveDropOpenButton is not null) _liveDropOpenButton.IsEnabled = row is not null;
-        if (_liveDropAnalyzeButton is not null)
+        if (_liveDropTrackButton is not null)
         {
-            _liveDropAnalyzeButton.Visibility = row?.IsBundle == true ? Visibility.Collapsed : Visibility.Visible;
-            _liveDropAnalyzeButton.IsEnabled = row is not null && !row.IsBundle;
-        }
-        if (_liveDropPaperButton is not null)
-        {
-            _liveDropPaperButton.Visibility = row?.Ugc is not null ? Visibility.Visible : Visibility.Collapsed;
-            _liveDropPaperButton.IsEnabled = row?.Ugc is { PrimaryMarketVerified: true } &&
-                row.IsOpportunity && IsLiveDropOriginalStockCurrent(row);
+            _liveDropTrackButton.Visibility = row?.IsBundle == true ? Visibility.Collapsed : Visibility.Visible;
+            _liveDropTrackButton.IsEnabled = row is { IsBundle: false };
         }
     }
 
@@ -936,51 +948,6 @@ public partial class MainWindow
         if (_liveDropGrid?.SelectedItem is not LiveDropRow row) return;
         try { Process.Start(new ProcessStartInfo(row.RobloxUrl) { UseShellExecute = true }); }
         catch (Exception ex) { _services.Logger.Info($"Unable to open {row.Identity}: {ex.Message}"); }
-    }
-
-    private async Task AnalyzeLiveDropAsync()
-    {
-        if (_liveDropGrid?.SelectedItem is not LiveDropRow { IsBundle: false } row ||
-            _analyzerInput is null) return;
-        _stockReturnPage = _liveDropScope == "Official" ? "OfficialDrops" : "UgcDrops";
-        _stockReturnCapturedAtUtc = DateTimeOffset.UtcNow;
-        _analyzerInput.Text = row.Id.ToString(CultureInfo.InvariantCulture);
-        await NavigateCleanAsync("Analyzer");
-        await AnalyzeCurrentInputAsync();
-    }
-
-    private async Task PaperEnterLiveDropAsync()
-    {
-        if (_liveDropGrid?.SelectedItem is not LiveDropRow row || !row.IsOpportunity ||
-            row.Ugc is not { PrimaryMarketVerified: true } item ||
-            (item.IsExcludedPriceDistortion || !item.IsGoodBuyingPrice) || item.Recommendation == "DATA REVIEW" ||
-            !IsLiveDropOriginalStockCurrent(row) ||
-            string.IsNullOrWhiteSpace(item.CollectibleItemId)) return;
-        try
-        {
-            // Recheck with a fresh Marketplace service instance, bypassing any
-            // discovery cache. A paper entry must use the verified same price.
-            var verification = new RobloxMarketplaceItemService(_services.HttpClient, _services.Logger);
-            var current = await verification.GetManyAsync(new[] { item.CollectibleItemId });
-            if (!current.TryGetValue(item.CollectibleItemId, out var market) ||
-                !UgcActiveStockPolicy.IsMarketplaceVerified(
-                    item.AssetId, item.CollectibleItemId, market) || market.Price != item.Price)
-            {
-                ShowBanner("Stock or price changed",
-                    "Original stock could not be confirmed at the displayed price. Refresh before making a paper entry.");
-                await RefreshLiveDropsAsync(force: true);
-                return;
-            }
-
-            await _services.PaperPortfolioStore.AddAsync(item, 1);
-            ShowBanner("Paper entry recorded", $"1 × {item.Name} at {item.Price:N0} R$. No Robux spent.");
-            await RefreshPaperPortfolioAsync();
-        }
-        catch (Exception ex)
-        {
-            _services.Logger.Info($"Paper entry stock recheck failed: {ex.Message}");
-            ShowBanner("Stock not verified", "No paper entry was made because current original stock could not be confirmed.");
-        }
     }
 
     private async Task OpenLiveDropTypeAsync(string filter)
@@ -1019,7 +986,7 @@ public partial class MainWindow
             {
                 var last = _hunterLastRefreshUtc;
                 await RefreshHunterAsync(silent: true);
-                if (_hunterRefreshFailed) errors.Add("UGC refresh failed; previous stock expires normally");
+                if (_hunterRefreshFailed) errors.Add("UGC refresh failed; last-seen listings kept");
                 else if (_hunterScanPartial) errors.Add("UGC verification incomplete");
                 else if (last == _hunterLastRefreshUtc && _hunterRefreshInProgress) errors.Add("UGC refresh in progress");
             }

@@ -31,7 +31,7 @@
 
                 <StackPanel Grid.Row="1" Margin="0,7,0,0">
                     <TextBlock Text="MARKET" Style="{StaticResource SectionLabelStyle}" Margin="18,0,0,7" />
-                    <RadioButton x:Name="DashboardNav" GroupName="Navigation" Content="Overview" Style="{StaticResource NavigationButtonStyle}" IsChecked="True" Checked="DashboardNav_Checked" />
+                    <RadioButton x:Name="DashboardNav" GroupName="Navigation" Content="UGC Limiteds" Style="{StaticResource NavigationButtonStyle}" IsChecked="True" Checked="DashboardNav_Checked" />
                     <RadioButton x:Name="WatchlistNav" GroupName="Navigation" Content="Watchlist" Style="{StaticResource NavigationButtonStyle}" Checked="WatchlistNav_Checked" />
                     <RadioButton x:Name="AlertsNav" GroupName="Navigation" Content="Alerts" Style="{StaticResource NavigationButtonStyle}" Checked="AlertsNav_Checked" />
                     <RadioButton x:Name="ReportsNav" GroupName="Navigation" Content="Price History" Style="{StaticResource NavigationButtonStyle}" Checked="ReportsNav_Checked" />
@@ -58,20 +58,20 @@
                 <Grid Margin="20,0">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock x:Name="PageTitleText" Text="Dashboard" FontSize="18" FontWeight="SemiBold" Foreground="#F2F6FA" />
-                        <TextBlock x:Name="PageSubtitleText" Text="Live marketplace monitoring at a glance." Foreground="{StaticResource TextTertiary}" FontSize="9.5" Margin="0,3,0,0" />
+                        <TextBlock x:Name="PageTitleText" Text="UGC Limiteds" FontSize="18" FontWeight="SemiBold" Foreground="#F2F6FA" />
+                        <TextBlock x:Name="PageSubtitleText" Text="Verified original prices and remaining creator stock." Foreground="{StaticResource TextTertiary}" FontSize="9.5" Margin="0,3,0,0" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="MonitoringButton" Content="Pause Monitoring" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" Click="MonitoringButton_Click" />
                         <Button x:Name="CheckNowButton" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" Click="CheckNowButton_Click">
                             <TextBlock x:Name="CheckNowButtonText" Text="Check Now" />
                         </Button>
-                        <Button Content="+ TRACK ASSET" Style="{StaticResource PrimaryButtonStyle}" Click="AddItemButton_Click" />
+                        <Button x:Name="TrackAssetHeaderButton" Content="+ TRACK ASSET" Style="{StaticResource PrimaryButtonStyle}" Click="AddItemButton_Click" />
                     </StackPanel>
                 </Grid>
             </Border>
 
-            <Grid Grid.Row="1" Background="#0E131A">
+            <Grid Grid.Row="1" Background="#0E131A" Visibility="Collapsed">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="1.05*" /><ColumnDefinition Width="1.05*" /><ColumnDefinition Width="1.05*" /><ColumnDefinition Width="1.6*" /></Grid.ColumnDefinitions>
                 <Border Grid.Column="0" Style="{StaticResource TickerCellStyle}">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="TRACKED" Foreground="#6F7C8D" FontSize="8.5" FontWeight="SemiBold" /><TextBlock x:Name="KpiWatchedItems" Text="0" Foreground="#E6EDF3" FontSize="15" FontWeight="SemiBold" Margin="12,0,0,0" /></StackPanel>
@@ -92,7 +92,7 @@
             </Grid>
 
             <Grid Grid.Row="2">
-                <ScrollViewer x:Name="DashboardPage" VerticalScrollBarVisibility="Auto">
+                <ScrollViewer x:Name="DashboardPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <Grid Margin="18,16,18,18">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="2.65*" /><ColumnDefinition Width="14" /><ColumnDefinition Width="1*" /></Grid.ColumnDefinitions>
                         <Grid Grid.Column="0">
@@ -159,9 +159,9 @@
                         <TextBox x:Name="WatchlistSearchBox" VerticalAlignment="Center" TextChanged="WatchlistSearchBox_TextChanged" />
                         <ComboBox x:Name="WatchlistFilterCombo" Grid.Column="2" SelectedIndex="0" SelectionChanged="WatchlistFilterCombo_SelectionChanged"><ComboBoxItem Content="All assets" Tag="All"/><ComboBoxItem Content="Near target" Tag="Near"/><ComboBoxItem Content="Target hit" Tag="Hit"/><ComboBoxItem Content="No sellers" Tag="NoSellers"/><ComboBoxItem Content="Issues / stale" Tag="Issues"/></ComboBox>
                         <ComboBox x:Name="WatchlistSortCombo" Grid.Column="4" SelectedIndex="0" SelectionChanged="WatchlistSortCombo_SelectionChanged"><ComboBoxItem Content="Default order" Tag="Added"/><ComboBoxItem Content="Name" Tag="Name"/><ComboBoxItem Content="Closest target" Tag="Target"/><ComboBoxItem Content="Lowest price" Tag="Price"/><ComboBoxItem Content="Last checked" Tag="Checked"/></ComboBox>
-                        <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Right"><Button Content="REFRESH" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,7,0" Click="RefreshWatchlist_Click"/><Button x:Name="ViewItemButton" Content="DETAILS" IsEnabled="False" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,7,0" Click="ViewItemButton_Click"/><Button x:Name="EditTargetButton" Content="EDIT TARGET" IsEnabled="False" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,7,0" Click="EditTargetButton_Click"/><Button x:Name="OpenRobloxButton" Content="ROBLOX" IsEnabled="False" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,7,0" Click="OpenRobloxButton_Click"/><Button x:Name="RemoveItemButton" Content="REMOVE" IsEnabled="False" Style="{StaticResource DangerButtonStyle}" Click="RemoveItemButton_Click"/></StackPanel>
+                        <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Right"><Button Content="REFRESH" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,7,0" Click="RefreshWatchlist_Click"/><Button x:Name="EditTargetButton" Content="EDIT TARGET" IsEnabled="False" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,7,0" Click="EditTargetButton_Click"/><Button x:Name="OpenRobloxButton" Content="ROBLOX" IsEnabled="False" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,7,0" Click="OpenRobloxButton_Click"/><Button x:Name="RemoveItemButton" Content="REMOVE" IsEnabled="False" Style="{StaticResource DangerButtonStyle}" Click="RemoveItemButton_Click"/></StackPanel>
                     </Grid>
-                    <TextBlock x:Name="WatchlistSelectionHint" Grid.Row="1" Text="Select an item to view details or change its target." Foreground="#667383" FontSize="8.5" VerticalAlignment="Center" />
+                    <TextBlock x:Name="WatchlistSelectionHint" Grid.Row="1" Text="Select an item to open it on Roblox or edit its resale target." Foreground="#667383" FontSize="8.5" VerticalAlignment="Center" />
                     <Grid Grid.Row="2">
                         <DataGrid x:Name="WatchlistGrid" IsReadOnly="True" SelectionChanged="WatchlistGrid_SelectionChanged" MouseDoubleClick="WatchlistGrid_MouseDoubleClick">
                             <DataGrid.Columns>
@@ -175,7 +175,7 @@
                             </DataGrid.Columns>
                         </DataGrid>
                         <Border x:Name="WatchlistEmptyState" Visibility="Collapsed" Background="#0E131A" BorderBrush="#202A36" BorderThickness="1" Panel.ZIndex="2">
-                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"><TextBlock x:Name="WatchlistEmptyTitle" Text="No items yet" Foreground="#B8C2CE" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center"/><TextBlock x:Name="WatchlistEmptyText" Text="Add a Roblox Limited item to start monitoring." Foreground="#667383" FontSize="9.5" Margin="0,6,0,0"/><Button x:Name="WatchlistEmptyAddButton" Content="+ TRACK ASSET" Style="{StaticResource PrimaryButtonStyle}" Margin="0,14,0,0" Click="AddItemButton_Click"/></StackPanel>
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"><TextBlock x:Name="WatchlistEmptyTitle" Text="No items yet" Foreground="#B8C2CE" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Center"/><TextBlock x:Name="WatchlistEmptyText" Text="Paste an Official or UGC Limited link to track resale prices." Foreground="#667383" FontSize="9.5" Margin="0,6,0,0"/><Button x:Name="WatchlistEmptyAddButton" Content="+ TRACK ASSET" Style="{StaticResource PrimaryButtonStyle}" Margin="0,14,0,0" Click="AddItemButton_Click"/></StackPanel>
                         </Border>
                     </Grid>
                 </Grid>

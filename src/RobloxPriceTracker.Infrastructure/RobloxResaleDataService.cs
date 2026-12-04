@@ -59,6 +59,9 @@ public sealed class RobloxResaleDataService
     private readonly ConcurrentDictionary<long, CacheEntry> _cache = new();
     private readonly ConcurrentDictionary<string, CacheEntry> _modernCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<long, CacheEntry> _legacyOnlyCache = new();
+    private readonly ExpiringCacheMaintenance _cacheMaintenance = new();
+    private readonly ExpiringCacheMaintenance _modernCacheMaintenance = new();
+    private readonly ExpiringCacheMaintenance _legacyCacheMaintenance = new();
     private string? _anonymousCsrfToken;
     private long _cooldownUntilUtcTicks;
 
@@ -101,7 +104,8 @@ public sealed class RobloxResaleDataService
     }
 
     public async Task<RobloxResaleMarketData> GetKnownCollectibleAsync(
-        long assetId, string? collectibleItemId, CancellationToken cancellationToken = default)
+        long assetId, string? collectibleItemId, CancellationToken cancellationToken = default,
+        bool requireCompleteSales = false)
     {
         if (assetId <= 0 || !Guid.TryParse(collectibleItemId, out var parsedId))
             return await GetAsync(assetId, cancellationToken).ConfigureAwait(false);
@@ -110,7 +114,9 @@ public sealed class RobloxResaleDataService
         var modern = await GetModernAsync(assetId, knownId, cancellationToken).ConfigureAwait(false);
         // An independently verified RAP is useful even when Roblox has no
         // current sale buckets. Never request another endpoint just to fill 7d.
-        if (modern.RateLimited || modern.RecentAveragePrice is > 0)
+        if (modern.RateLimited || (modern.RecentAveragePrice is > 0 &&
+            (!requireCompleteSales || OfficialResaleCoveragePolicy.CompletedDailyVolume(
+                modern.VolumeDataPoints, 7, DateTimeOffset.UtcNow).HasValue)))
             return modern;
 
         // With a known GUID, only legacy RAP may add useful independent
@@ -132,6 +138,7 @@ public sealed class RobloxResaleDataService
         long assetId, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
+        _legacyCacheMaintenance.Sweep(_legacyOnlyCache, now, static x => x.ExpiresAtUtc);
         if (_legacyOnlyCache.TryGetValue(assetId, out var cached) && cached.ExpiresAtUtc > now)
             return cached.Data;
 
@@ -174,6 +181,7 @@ public sealed class RobloxResaleDataService
         }
 
         var now = DateTimeOffset.UtcNow;
+        _cacheMaintenance.Sweep(_cache, now, static x => x.ExpiresAtUtc);
         if (_cache.TryGetValue(assetId, out var cached) && cached.ExpiresAtUtc > now)
         {
             return cached.Data;
@@ -272,6 +280,7 @@ public sealed class RobloxResaleDataService
 
         var key = collectibleItemId.Trim();
         var now = DateTimeOffset.UtcNow;
+        _modernCacheMaintenance.Sweep(_modernCache, now, static x => x.ExpiresAtUtc);
         if (_modernCache.TryGetValue(key, out var cached) && cached.ExpiresAtUtc > now)
             return cached.Data;
 
@@ -337,13 +346,15 @@ public sealed class RobloxResaleDataService
             {
                 var now = DateTimeOffset.UtcNow;
                 var retry = response.Headers.RetryAfter;
-                var requested = retry?.Date ?? (retry?.Delta is { } delta ? now + delta : now.AddMinutes(5));
+                var requested = retry?.Date ?? (retry?.Delta is { } delta && delta > TimeSpan.Zero
+                    ? (delta >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now.Add(delta))
+                    : now.AddMinutes(5));
                 return unavailable with
                 {
                     RateLimited = true,
                     RetryAfterUtc = requested < now.AddSeconds(30)
                         ? now.AddSeconds(30)
-                        : requested > now.AddMinutes(30) ? now.AddMinutes(30) : requested
+                        : requested
                 };
             }
             return unavailable;

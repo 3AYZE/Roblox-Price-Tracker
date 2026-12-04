@@ -22,14 +22,11 @@ $notes = @'
 
 Requires the [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/9.0).
 
-## Features
+## What's new
 
-- Track Roblox Limited resale prices, price history, and alerts.
-- Browse Official resale and UGC original-stock Limiteds separately, with PNG previews and simple tables.
-- See verified UGC creator prices and original units left; sold-out, unknown-stock and stale items are excluded.
-- Inspect item evidence, track alerts, research price history, and try a paper portfolio.
-
-**Note:** Animation packs are research-only. Category price references are not live official Roblox minimums.
+- **UGC Limiteds** opens first. The main navigation is UGC Limiteds, My Items, and Settings.
+- The scanner keeps previously verified listings visible as **Last seen** while it refreshes. Confirmed sellouts and listings that fail price rules still leave the list.
+- **My Items** still supports both Official and UGC Limiteds, with resale targets and alerts. Previously saved paper positions are under Settings → Saved Simulations.
 
 Updates retain your locally saved items and settings.
 '@

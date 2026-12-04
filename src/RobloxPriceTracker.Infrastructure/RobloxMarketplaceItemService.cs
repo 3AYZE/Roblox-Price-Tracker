@@ -49,6 +49,7 @@ public sealed class RobloxMarketplaceItemService
     private readonly HttpClient _httpClient;
     private readonly AppLogger _logger;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ExpiringCacheMaintenance _cacheMaintenance = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private string? _anonymousCsrfToken;
     private long _cooldownUntilUtcTicks;
@@ -108,6 +109,7 @@ public sealed class RobloxMarketplaceItemService
         string[] ids, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
+        _cacheMaintenance.Sweep(_cache, now, static x => x.ExpiresAtUtc);
         var result = new Dictionary<string, RobloxMarketplaceItemData>(StringComparer.OrdinalIgnoreCase);
         var missing = new List<string>();
         foreach (var id in ids)

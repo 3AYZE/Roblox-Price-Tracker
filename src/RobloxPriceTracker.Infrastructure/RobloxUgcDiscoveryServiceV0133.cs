@@ -141,14 +141,20 @@ public sealed class RobloxUgcDiscoveryService
             ReserveEmotes: true),
     ];
 
-    private static IReadOnlyList<DiscoveryFeed> BuildDiscoveryFeeds(long rotation) =>
-        DiscoveryFeeds.Concat(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(rotation)
+    private static IReadOnlyList<DiscoveryFeed> BuildDiscoveryFeeds(long rotation)
+    {
+        var (pairRotation, offset) = UgcDiscoverySelectionPolicy.LeadingFeed(rotation);
+        var feeds = DiscoveryFeeds.Concat(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(pairRotation)
             .Select(keyword => new DiscoveryFeed(
                 "category-" + keyword.ToLowerInvariant().Replace(' ', '-'),
                 new Uri("https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&SortType=3&Keyword=" +
                     Uri.EscapeDataString(keyword) + "&Limit=30"),
                 null, MaxPages: 1, Budget: 30, Weight: 0.65d,
                 ReserveEmotes: keyword == "Emote"))).ToArray();
+        // Rotate the leading feed as well as the selected IDs. Even if every
+        // scan is cut short by throttling, categories get an opportunity.
+        return feeds.Skip(offset).Concat(feeds.Take(offset)).ToArray();
+    }
 
     private static readonly Uri DetailsEndpoint = new("https://catalog.roblox.com/v1/catalog/items/details");
 
@@ -167,11 +173,14 @@ public sealed class RobloxUgcDiscoveryService
     private readonly HttpClient _httpClient;
     private readonly AppLogger _logger;
     private readonly RobloxMarketplaceItemService _marketplaceItems;
+    private IReadOnlySet<long> _recentVerifiedIds = new HashSet<long>();
     private readonly bool _expandDiscovery;
     private readonly SemaphoreSlim _discoveryGate = new(1, 1);
     private DiscoveryIdSet? _cachedDiscovery;
     private long _categoryRotation;
     private DateTimeOffset _cachedDiscoveryExpiresAtUtc;
+    private DateTimeOffset _searchRetryAtUtc;
+    private DateTimeOffset _detailsRetryAtUtc;
     private string? _anonymousCsrfToken;
 
     public RobloxUgcDiscoveryService(HttpClient httpClient, AppLogger logger, bool expandDiscovery = true)
@@ -185,6 +194,8 @@ public sealed class RobloxUgcDiscoveryService
     public async Task<RobloxUgcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken = default)
     {
         var discovery = await GetDiscoveryIdsAsync(cancellationToken).ConfigureAwait(false);
+        if (DateTimeOffset.UtcNow < _detailsRetryAtUtc)
+            return new RobloxUgcDiscoveryResult([], discovery.Ids.Length, 0) { IsPartial = true };
         if (discovery.Ids.Length == 0)
         {
             _logger.Info("UGC Hunter discovery returned no UGC Collectible asset IDs.");
@@ -240,6 +251,7 @@ public sealed class RobloxUgcDiscoveryService
         var missingMarketplaceQuote = 0;
         var invalidOriginalStock = 0;
         var rejectedCandidates = new List<RobloxUgcCatalogCandidate>();
+        var uncertainQuote = false;
         var rejectionReasons = new Dictionary<string, int>(StringComparer.Ordinal);
         var invalidatedAssetIds = new HashSet<long>();
         foreach (var candidate in catalogCandidates)
@@ -268,8 +280,11 @@ public sealed class RobloxUgcDiscoveryService
                 rejectedUnavailable++;
                 rejectedCandidates.Add(candidate);
                 rejectionReasons[reason] = rejectionReasons.GetValueOrDefault(reason) + 1;
-                // A returned but invalid Marketplace quote must not revive a prior live row.
-                invalidatedAssetIds.Add(candidate.AssetId);
+                if (UgcActiveStockPolicy.IsConfirmedWithdrawal(
+                    candidate.AssetId, candidate.CollectibleItemId, authoritative))
+                    invalidatedAssetIds.Add(candidate.AssetId);
+                else
+                    uncertainQuote = true;
                 continue;
             }
 
@@ -304,8 +319,12 @@ public sealed class RobloxUgcDiscoveryService
         // An absent or ambiguous response is not proof of a sold-out market.
         // Successful, explicitly sold-out or off-shop rows are not uncertainty.
         isPartial |= hydratedRows < discovery.Ids.Length || missingCollectibleId > 0 ||
-            missingMarketplaceQuote > 0 || rejectionReasons.Keys.Any(reason =>
-                reason != "sold out original inventory" && reason != "not purchasable in Shop");
+            missingMarketplaceQuote > 0 || uncertainQuote;
+        // Check withdrawn catalog hints only for recently verified assets; do not
+        // flood Marketplace with sold-out entries from the general discovery feeds.
+        Volatile.Write(ref _recentVerifiedIds, candidates.Select(x => x.AssetId)
+            .Concat(Volatile.Read(ref _recentVerifiedIds))
+            .Where(x => !invalidatedAssetIds.Contains(x)).Distinct().Take(300).ToHashSet());
         return new RobloxUgcDiscoveryResult(candidates, discovery.Ids.Length, hydratedRows)
         { IsPartial = isPartial, InvalidatedAssetIds = invalidatedAssetIds.ToArray() };
     }
@@ -361,14 +380,19 @@ public sealed class RobloxUgcDiscoveryService
         var rows = 0;
         if (document.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
             rows = data.GetArrayLength();
-        var parsed = RobloxUgcCatalogDiscoveryParser.ParseHydratedCandidates(document.RootElement);
+        var parsed = RobloxUgcCatalogDiscoveryParser.ParseHydratedCandidates(document.RootElement,
+            Volatile.Read(ref _recentVerifiedIds));
         return new HydrationResult(parsed, rows, 1);
     }
 
     private async Task<DiscoveryIdSet> GetDiscoveryIdsAsync(CancellationToken cancellationToken)
     {
         if (!_expandDiscovery)
+        {
+            if (DateTimeOffset.UtcNow < _searchRetryAtUtc)
+                return new DiscoveryIdSet([], 0, 0, true, true);
             return await DiscoverIdsFromFeedsAsync(DiscoveryFeeds.Take(1).ToArray(), cancellationToken).ConfigureAwait(false);
+        }
 
         var now = DateTimeOffset.UtcNow;
         if (_cachedDiscovery is { } cached && _cachedDiscoveryExpiresAtUtc > now)
@@ -381,13 +405,18 @@ public sealed class RobloxUgcDiscoveryService
             if (_cachedDiscovery is { } insideCached && _cachedDiscoveryExpiresAtUtc > now)
                 return insideCached with { FromCache = true };
 
+            if (now < _searchRetryAtUtc)
+                return new DiscoveryIdSet([], 0, 0, true, true);
             var rotation = _categoryRotation++;
             var refreshed = await DiscoverIdsFromFeedsAsync(BuildDiscoveryFeeds(rotation),
                 cancellationToken, rotation).ConfigureAwait(false);
-            if (!refreshed.IsPartial)
+            if (!refreshed.IsPartial || refreshed.Ids.Length > 0)
             {
                 _cachedDiscovery = refreshed with { FromCache = false };
-                _cachedDiscoveryExpiresAtUtc = DateTimeOffset.UtcNow + DiscoveryCacheDuration;
+                // Partial IDs are only discovery hints; all original stock
+                // still needs independent current Marketplace verification.
+                _cachedDiscoveryExpiresAtUtc = DateTimeOffset.UtcNow +
+                    (refreshed.IsPartial ? TimeSpan.FromMinutes(1) : DiscoveryCacheDuration);
             }
             return refreshed;
         }
@@ -585,7 +614,8 @@ public sealed class RobloxUgcDiscoveryService
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                var retryAfter = GetRetryAfter(response) ?? TimeSpan.FromSeconds(3);
+                var retryAfter = GetRetryAfter(response) ?? TimeSpan.FromMinutes(1);
+                _searchRetryAtUtc = RetryDeadline(retryAfter);
                 response.Dispose();
                 if (attempt + 1 < MaxRateLimitAttempts)
                 {
@@ -630,7 +660,8 @@ public sealed class RobloxUgcDiscoveryService
             var response = await SendDetailsWithCsrfHandshakeAsync(ids, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                var retryAfter = GetRetryAfter(response) ?? TimeSpan.FromSeconds(3);
+                var retryAfter = GetRetryAfter(response) ?? TimeSpan.FromMinutes(1);
+                _detailsRetryAtUtc = RetryDeadline(retryAfter);
                 response.Dispose();
                 if (attempt + 1 < MaxRateLimitAttempts)
                 {
@@ -756,6 +787,13 @@ public sealed class RobloxUgcDiscoveryService
         return null;
     }
 
+    private static DateTimeOffset RetryDeadline(TimeSpan delay)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (delay < TimeSpan.FromMinutes(1)) delay = TimeSpan.FromMinutes(1);
+        return delay >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now.Add(delay);
+    }
+
     private static TimeSpan ClampRetryDelay(TimeSpan delay) =>
         TimeSpan.FromMilliseconds(Math.Clamp(delay.TotalMilliseconds, 1000d, 10000d));
 
@@ -811,7 +849,8 @@ public static class RobloxUgcCatalogDiscoveryParser
         return result;
     }
 
-    public static IReadOnlyList<RobloxUgcCatalogCandidate> ParseHydratedCandidates(JsonElement root)
+    public static IReadOnlyList<RobloxUgcCatalogCandidate> ParseHydratedCandidates(JsonElement root,
+        IReadOnlySet<long>? recentlyVerifiedIds = null)
     {
         if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
             return Array.Empty<RobloxUgcCatalogCandidate>();
@@ -819,15 +858,17 @@ public static class RobloxUgcCatalogDiscoveryParser
         var result = new List<RobloxUgcCatalogCandidate>();
         foreach (var row in data.EnumerateArray())
         {
-            if (TryParseHydratedCandidate(row, out var candidate)) result.Add(candidate);
+            if (TryParseHydratedCandidate(row, recentlyVerifiedIds, out var candidate)) result.Add(candidate);
         }
         return result;
     }
 
-    private static bool TryParseHydratedCandidate(JsonElement row, out RobloxUgcCatalogCandidate candidate)
+    private static bool TryParseHydratedCandidate(JsonElement row, IReadOnlySet<long>? recentlyVerifiedIds,
+        out RobloxUgcCatalogCandidate candidate)
     {
         candidate = default!;
         if (!TryGetInt64(row, "id", out var id) || id <= 0) return false;
+        var includeWithdrawalCandidates = recentlyVerifiedIds?.Contains(id) == true;
         // Search and catalog hydration may omit/zero the original sale price.
         // It is only a discovery hint: Marketplace Items must independently
         // confirm a positive creator price and active original stock later.
@@ -841,26 +882,27 @@ public static class RobloxUgcCatalogDiscoveryParser
 
         var assetType = TryGetInt32(row, "assetType", out var parsedAssetType) ? parsedAssetType : 0;
         if (!IsSupportedUgcAssetType(assetType)) return false;
-        if (TryGetBoolean(row, "isOffSale", out var isOffSale) && isOffSale) return false;
+        if (!includeWithdrawalCandidates && TryGetBoolean(row, "isOffSale", out var isOffSale) && isOffSale)
+            return false;
 
         var priceStatus = GetString(row, "priceStatus");
-        if (!string.IsNullOrWhiteSpace(priceStatus) &&
+        if (!includeWithdrawalCandidates && !string.IsNullOrWhiteSpace(priceStatus) &&
             (priceStatus.Equals("OffSale", StringComparison.OrdinalIgnoreCase) ||
              priceStatus.Equals("Off Sale", StringComparison.OrdinalIgnoreCase) ||
              priceStatus.Equals("Free", StringComparison.OrdinalIgnoreCase)))
             return false;
 
         var saleLocationType = GetString(row, "saleLocationType");
-        if (!string.IsNullOrWhiteSpace(saleLocationType) &&
+        if (!includeWithdrawalCandidates && !string.IsNullOrWhiteSpace(saleLocationType) &&
             !saleLocationType.StartsWith("Shop", StringComparison.OrdinalIgnoreCase))
             return false;
 
         long? unitsAvailable = TryGetInt64(row, "unitsAvailableForConsumption", out var units)
             ? Math.Max(0, units)
             : null;
-        // An explicit zero means original stock has sold out, even when resale
-        // listings still have a positive price. Do not present it as a primary sale.
-        if (unitsAvailable is 0) return false;
+        // A catalog reported stockout never creates a primary listing. A
+        // recently verified asset gets a Marketplace recheck before removal.
+        if (!includeWithdrawalCandidates && unitsAvailable is 0) return false;
         long? totalQuantity = TryGetInt64(row, "totalQuantity", out var total) && total > 0
             ? total
             : null;

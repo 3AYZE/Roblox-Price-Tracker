@@ -6,8 +6,10 @@ using RobloxPriceTracker.Infrastructure;
 
 internal static partial class Program
 {
-    public static async Task<int> Main()
+    public static async Task<int> Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--live-market-probe")
+            return await RunLiveMarketProbeAsync();
         var tests = new (string Name, Func<Task> Run)[]
         {
             ("Catalog parser uses lowestPrice", TestCatalogParserAvailableAsync),
@@ -98,6 +100,10 @@ internal static partial class Program
             ("UGC bounded discovery rotates beyond the fixed popular candidates", TestUgcDiscoveryMomentumRotationAsync),
             ("UGC live scanner cannot show overpriced or repriced accessories", TestUgcStrictScannerPriceAsync),
             ("UGC scanner requires half original supply sold and ignores age below one year", TestUgcSellThroughAndAgeAsync),
+            ("Lean tracker routes retired pages to UGC or My Items", TestTrackerWorkspaceNavigationAsync),
+            ("My Items shows RAP and only complete seven-day sales", TestTrackedResaleSummaryAsync),
+            ("UGC last-seen accessories and emotes survive returning to the scanner", TestUgcScannerReturnFromBackgroundAsync),
+            ("UGC temporary Marketplace throttling does not invalidate a verified listing", TestUgcStockThrottlePreservesPriorRowsAsync),
             ("UGC incremental refresh retains fresh rows and rejects invalidated stock", TestUgcRefreshReconcileAsync),
             ("Marketplace HTTP 429 prevents fresh-ID request fanout", TestMarketplaceRateLimitCooldownAsync),
             ("UGC active listings expire rather than retaining stale stock", TestActiveUgcStockFreshnessAsync),
@@ -128,6 +134,9 @@ internal static partial class Program
             ("Creator intelligence summarizes profitable track record", TestCreatorIntelligenceTrackRecordAsync),
             ("Official Limited parser keeps Roblox-published Limiteds", TestOfficialLimitedParserKeepsRobloxLimitedsAsync),
             ("Official discovery failure retains previous valid market rows", TestOfficialDiscoveryFailurePreservesRowsAsync),
+            ("Official discovery stops on HTTP 429 and honors cooldown across refreshes", TestOfficialDiscoveryRateLimitStopsAsync),
+            ("Official progressive discovery reserves resale coverage before more search pages", TestOfficialProgressiveEnrichmentAsync),
+            ("UGC search cooldown suppresses repeated throttled discovery", TestUgcDiscoveryCooldownAsync),
             ("Official Hunt ranks liquid discounts", TestOfficialHuntRanksLiquidDiscountAsync),
             ("Official Hunt rejects illiquid fake discounts", TestOfficialHuntRejectsFakeDeepDiscountWithoutLiquidityAsync),
             ("Official Hunt detects price drops", TestOfficialHuntDetectsPriceDropAsync),
@@ -159,7 +168,9 @@ internal static partial class Program
             ("Duplicate items and categories stay deduplicated and fair", TestDuplicateAndCategorySelectionAsync),
             ("Marketplace requests split past the 40-ID endpoint limit", TestMarketplaceBatchSplitsBeyondEndpointLimitAsync),
             ("Marketplace batches stop at the rate-limit cooldown", TestMarketplaceBatchStopsAtRateLimitAsync),
-            ("Momentum rotation reaches candidates beyond the first page", TestMomentumRotationReachesTailCandidatesAsync)
+            ("Momentum rotation reaches candidates beyond the first page", TestMomentumRotationReachesTailCandidatesAsync),
+            ("Expired cache cleanup retains fresh and concurrently replaced values", TestExpiredCacheMaintenanceAsync),
+            ("Rolling history prunes unseen assets without touching current observations", TestRollingObservationRetentionAsync)
         };
 
         var failed = 0;
