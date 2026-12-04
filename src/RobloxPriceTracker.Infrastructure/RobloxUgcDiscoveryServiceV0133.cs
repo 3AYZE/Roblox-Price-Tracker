@@ -433,7 +433,7 @@ public sealed class RobloxUgcDiscoveryService
                         UgcActiveStockPolicy.CanShowInStock(true, c.UnitsAvailable, c.TotalQuantity, includeEarlier: true) &&
                         UgcActiveStockPolicy.IsWithinScannerAge(c.CreatedAtUtc, _clock.GetUtcNow()) &&
                         UgcCategoryPrimaryPricePolicy.October2026TypicalOriginalReference(c.AssetType,
-                            UgcCategoryPrimaryPricePolicy.MaterialClass(c.IsEmissive, c.IsPbr)) is { } cap && c.Price <= cap)
+                            UgcCategoryPrimaryPricePolicy.Standard) is { } cap && c.Price <= cap)
                         _recentOffers[c.AssetId] = (c.VerifiedAtUtc ?? _clock.GetUtcNow(), _clock.GetUtcNow());
                 foreach (var id in invalidatedAssetIds)
                     _recentOffers.Remove(id);
