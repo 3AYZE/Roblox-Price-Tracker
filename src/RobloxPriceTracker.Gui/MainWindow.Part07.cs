@@ -198,10 +198,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private string CurrentVersionText() => VersionText(_services.UpdateService.CurrentVersion);
+    private string CurrentVersionText() => TrackerVersionLabel.Format(_services.UpdateService.CurrentVersion);
 
     private static string UpdateDisplayName(GitHubReleaseInfo release) =>
         $"Roblox Price Tracker v{VersionText(release.Version)}";
 
-    private static string VersionText(Version version) => $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+    private static string VersionText(Version version) => TrackerVersionLabel.Format(version);
 }

@@ -737,7 +737,7 @@ public partial class MainWindow
         var version = typeof(MainWindow).Assembly.GetName().Version;
         if (version is null) return;
         AboutVersionText.Text =
-            $"Roblox Price Tracker v{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+            $"Roblox Price Tracker v{TrackerVersionLabel.Format(version)}";
     }
 
     private sealed record StockSignalRow(
