@@ -46,8 +46,8 @@ internal static partial class Program
     {
         const string json = """
         {"data":[
-          {"id":7001,"itemType":"Asset","assetType":8,"creatorTargetId":22,"itemRestrictions":["Collectible"]},
-          {"id":7002,"itemType":"Asset","assetType":61,"creatorTargetId":23,"itemRestrictions":["Limited"]},
+          {"id":7001,"itemType":"Asset","assetType":8,"creatorTargetId":22,"itemRestrictions":["Collectible"],"price":95,"unitsAvailableForConsumption":45,"totalQuantity":100},
+          {"id":7002,"itemType":"Asset","assetType":61,"creatorTargetId":23,"itemRestrictions":["Limited"],"unitsAvailableForConsumption":0},
           {"id":7003,"itemType":"Asset","creatorTargetId":24,"itemRestrictions":["Collectible"]},
           {"id":7004,"itemType":"Asset","assetType":61,"creatorTargetId":1,"itemRestrictions":["Collectible"]},
           {"id":7005,"itemType":"Asset","assetType":999,"creatorTargetId":25,"itemRestrictions":["Limited"]},
@@ -63,6 +63,9 @@ internal static partial class Program
         AssertEqual(61, hits[1].AssetType);
         AssertEqual(7003L, hits[2].Id);
         AssertEqual(0, hits[2].AssetType);
+        AssertEqual(2, hits[0].OfferHint);
+        AssertEqual(-1, hits[1].OfferHint); // still discovered, just not preferred
+        AssertEqual(0, hits[2].OfferHint);
         AssertEqual(1, hits.Count(x => x.AssetType == 61));
         AssertTrue(hits.Select(x => x.Id).SequenceEqual(
             RobloxUgcCatalogDiscoveryParser.ParseDiscoveryIds(document.RootElement)));

@@ -19,6 +19,12 @@ internal static partial class Program
         AssertTrue(!Show(5, 0));
         AssertTrue(!Show(80, 75));
         AssertTrue(!Show(5, 75, false));
+        AssertTrue(UgcActiveStockPolicy.CanShowInStock(true, 51, 100, includeEarlier: true));
+        AssertTrue(!UgcActiveStockPolicy.CanShowInStock(true, 51, 100, includeEarlier: false));
+        AssertTrue(!UgcActiveStockPolicy.CanShowInStock(false, 51, 100, includeEarlier: true));
+        AssertTrue(!UgcActiveStockPolicy.CanShowInStock(true, 0, 100, includeEarlier: true));
+        AssertTrue(!UgcActiveStockPolicy.CanShowInStock(true, 101, 100, includeEarlier: true));
+        AssertTrue(!UgcActiveStockPolicy.CanShowInStock(true, 51, null, includeEarlier: true));
         var now = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
         AssertTrue(UgcActiveStockPolicy.IsWithinScannerAge(now, now));
         AssertTrue(UgcActiveStockPolicy.IsWithinScannerAge(now.AddMonths(-11), now));

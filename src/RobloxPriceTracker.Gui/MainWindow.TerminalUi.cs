@@ -817,7 +817,8 @@ public partial class MainWindow : Window
             thumbnails.TryGetValue(x.AssetId, out var url) ? x with { ThumbnailUrl = url } : x);
         var merged = KeyedSnapshotReconciler.MergeScannerRows(
             _hunterRows, incoming, x => x.AssetId, snapshot.InvalidatedAssetIds,
-            x => x.MeetsScannerPriceAndStock, x => x.ObservedAtUtc);
+            x => x.HasScannerBuyingPrice && x.CanShowStockAndAge(_ugcShowEarlier?.IsChecked == true),
+            x => x.ObservedAtUtc);
         KeyedSnapshotReconciler.Apply(_hunterRows, merged, x => x.AssetId);
         _hunterView?.Refresh();
         if (_hunterGrid is not null && selectedAssetId is { } id)
