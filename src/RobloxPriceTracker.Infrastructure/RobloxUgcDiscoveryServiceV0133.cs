@@ -118,22 +118,22 @@ public sealed class RobloxUgcDiscoveryService
             "limited-sales-day",
             new Uri("https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&SortType=2&SortAggregation=1&Limit=30"),
             new Uri("https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&SortType=3&Limit=30"),
-            MaxPages: 2,
-            Budget: 60,
+            MaxPages: 1,
+            Budget: 30,
             Weight: 1.35d),
         new(
             "limited-sales-week",
             new Uri("https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&SortType=2&SortAggregation=3&Limit=30"),
             null,
-            MaxPages: 3,
-            Budget: 90,
+            MaxPages: 1,
+            Budget: 30,
             Weight: 1.50d),
         new(
             "limited-sales-month",
             new Uri("https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&SortType=2&SortAggregation=4&Limit=30"),
             null,
-            MaxPages: 2,
-            Budget: 60,
+            MaxPages: 1,
+            Budget: 30,
             Weight: 1.05d),
         new(
             "recent-limiteds",
@@ -150,12 +150,25 @@ public sealed class RobloxUgcDiscoveryService
     {
         var (pairRotation, offset) = UgcDiscoverySelectionPolicy.LeadingFeed(rotation);
         var feeds = DiscoveryFeeds.Concat(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(pairRotation)
-            .Select(keyword => new DiscoveryFeed(
-                "category-" + keyword.ToLowerInvariant().Replace(' ', '-'),
-                new Uri("https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&SortType=3&Keyword=" +
-                    Uri.EscapeDataString(keyword) + "&Limit=30"),
-                null, MaxPages: 1, Budget: 30, Weight: 0.65d,
-                ReserveEmotes: keyword == "Emote"))).ToArray();
+            .Select(keyword =>
+            {
+                var query = "https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&Limit=30&Keyword=" +
+                    Uri.EscapeDataString(keyword);
+                // Use search prices only to discover affordable candidates.
+                // The authoritative Marketplace quote still decides what appears.
+                var ceiling = keyword switch
+                {
+                    "Hat" => 95, "Hair" => 65, "Face" or "Neck" or "Shoulder" => 55,
+                    "Back" => 140, "Emote" => 50, _ => 0
+                };
+                var original = new Uri(query + "&SortType=3");
+                var primary = ceiling > 0
+                    ? new Uri(query + "&MaxPrice=" + ceiling + "&SortType=2&SortAggregation=4")
+                    : original;
+                return new DiscoveryFeed("category-" + keyword.ToLowerInvariant(), primary,
+                    ceiling > 0 ? original : null, MaxPages: 1, Budget: 30, Weight: 0.65d,
+                    ReserveEmotes: keyword == "Emote");
+            })).ToArray();
         // Rotate the leading feed as well as the selected IDs. Even if every
         // scan is cut short by throttling, categories get an opportunity.
         return feeds.Skip(offset).Concat(feeds.Take(offset)).ToArray();
@@ -225,17 +238,15 @@ public sealed class RobloxUgcDiscoveryService
             { IsPartial = discovery.IsPartial };
         }
 
-        await Task.Delay(
-            discovery.FromCache ? TimeSpan.FromMilliseconds(120) : TimeSpan.FromMilliseconds(500),
-            cancellationToken).ConfigureAwait(false);
-
         var catalogCandidates = new List<RobloxUgcCatalogCandidate>(discovery.Ids.Length);
         var hydratedRows = 0;
         var detailRequests = 0;
         var isPartial = discovery.IsPartial;
 
-        foreach (var batch in discovery.Ids.Chunk(MaxDetailBatchSize))
+        foreach (var (batch, index) in discovery.Ids.Chunk(MaxDetailBatchSize).Select((ids,index) => (ids,index)))
         {
+            if (index > 0)
+                await Task.Delay(InterDetailBatchDelay, cancellationToken).ConfigureAwait(false);
             try
             {
                 var hydrated = await HydrateBatchResilientAsync(batch, cancellationToken).ConfigureAwait(false);
@@ -250,7 +261,6 @@ public sealed class RobloxUgcDiscoveryService
                 break;
             }
 
-            await Task.Delay(InterDetailBatchDelay, cancellationToken).ConfigureAwait(false);
         }
 
         catalogCandidates = catalogCandidates
@@ -464,8 +474,9 @@ public sealed class RobloxUgcDiscoveryService
         var discoveryRateLimited = false;
         var assetTypes = new Dictionary<long, int>();
 
-        foreach (var feed in feeds)
+        for (var feedIndex = 0; feedIndex < feeds.Count; feedIndex++)
         {
+            var feed = feeds[feedIndex];
             var activeEndpoint = feed.PrimaryEndpoint;
             string? cursor = null;
             var pageIndex = 0;
@@ -523,7 +534,9 @@ public sealed class RobloxUgcDiscoveryService
                 catch (RobloxUgcDiscoveryException ex)
                 {
                     firstFailure ??= ex;
-                    _logger.Info($"UGC Hunter discovery skipped {feed.Name} page {page + 1}: {ex.Message}");
+                    _logger.Info($"UGC Hunter discovery skipped {feed.Name} page {pageIndex + 1}: {ex.Message}");
+                    if (_expandDiscovery && cursor is not null && ex.Kind == RobloxUgcDiscoveryFailureKind.Protocol)
+                        _feedResumes.Remove(feed.Name); // invalid cursor; restart on the next visit
                     if (ex.Kind == RobloxUgcDiscoveryFailureKind.RateLimited)
                         discoveryRateLimited = true;
                     break;
@@ -570,7 +583,7 @@ public sealed class RobloxUgcDiscoveryService
                     }
                 }
 
-                if (string.IsNullOrWhiteSpace(cursor) || rowsConsidered >= feed.Budget)
+                if (string.IsNullOrWhiteSpace(cursor) || rowsConsidered >= feed.Budget || page + 1 >= feed.MaxPages)
                     break;
 
                 await Task.Delay(InterPageDelay, cancellationToken).ConfigureAwait(false);
@@ -584,7 +597,8 @@ public sealed class RobloxUgcDiscoveryService
                 _logger.Info($"UGC Hunter stopped remaining discovery feeds after HTTP 429; retaining {signals.Count} discovered IDs.");
                 break;
             }
-            await Task.Delay(InterFeedDelay, cancellationToken).ConfigureAwait(false);
+            if (feedIndex + 1 < feeds.Count)
+                await Task.Delay(InterFeedDelay, cancellationToken).ConfigureAwait(false);
         }
 
         if (signals.Count == 0 && firstFailure is not null)
