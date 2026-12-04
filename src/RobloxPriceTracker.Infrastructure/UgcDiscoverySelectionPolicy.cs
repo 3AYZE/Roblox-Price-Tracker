@@ -20,6 +20,18 @@ public static class UgcDiscoverySelectionPolicy
         ["Hair", "Hat", "Face", "Neck", "Shoulder", "Back", "Front", "Waist",
          "Emote", "Jacket", "Shirt", "Pants", "Sweater", "Dress", "Shoes", "Emissive", "PBR", "Accessory"];
 
+    /// <summary>Category multiplier shifts the six page slots, never increases them.</summary>
+    public static int CategorySlots(int multiplierSteps) => Math.Clamp(multiplierSteps, 2, 4);
+
+    public static IReadOnlyList<string> LeastCoveredCategories(
+        IReadOnlyDictionary<string, int> successfulVisits, long rotation, int multiplierSteps)
+    {
+        var offset = (int)(Math.Max(0, rotation) % CategoryKeywords.Length);
+        return CategoryKeywords.Skip(offset).Concat(CategoryKeywords.Take(offset))
+            .OrderBy(category => successfulVisits.GetValueOrDefault(category))
+            .Take(CategorySlots(multiplierSteps)).ToArray();
+    }
+
     public static int CategoryPairCount => CategoryKeywords.Length / 2;
 
     // A three-round cycle gives one broad feed and both members of a

@@ -41,6 +41,8 @@ public sealed class UgcHunterService
     private readonly object _priorityGate = new();
     private long[] _priorityAssetIds = [];
 
+    public void SetCategorySearchSlots(int slots) => _discoveryService.SetCategorySearchSlots(slots);
+
     public void PrioritizeAsset(long assetId)
     {
         if (assetId <= 0) return;
@@ -194,7 +196,8 @@ public sealed class UgcHunterService
             {
                 PriceIntegrityPolicyVersion = 7,
                 IsPartial = discovered.IsPartial,
-                InvalidatedAssetIds = discovered.InvalidatedAssetIds
+                InvalidatedAssetIds = discovered.InvalidatedAssetIds,
+                DirectChecks = discovered.DirectChecks
             });
         }
 
@@ -240,7 +243,8 @@ public sealed class UgcHunterService
         {
             PriceIntegrityPolicyVersion = 7,
             IsPartial = discovered.IsPartial,
-            InvalidatedAssetIds = discovered.InvalidatedAssetIds
+            InvalidatedAssetIds = discovered.InvalidatedAssetIds,
+            DirectChecks = discovered.DirectChecks
         };
     }
 
@@ -416,7 +420,7 @@ public sealed class UgcHunterService
         return baseline.Select(x => byId.TryGetValue(x.AssetId, out var replacement) ? replacement : x).ToArray();
     }
 
-    private async Task<(List<UgcRawCatalogItem> Items, bool IsPartial, IReadOnlyList<long> InvalidatedAssetIds)> FetchCandidatesAsync(DateTimeOffset observedAtUtc, CancellationToken cancellationToken)
+    private async Task<(List<UgcRawCatalogItem> Items, bool IsPartial, IReadOnlyList<long> InvalidatedAssetIds, IReadOnlyDictionary<long, UgcDirectCheck> DirectChecks)> FetchCandidatesAsync(DateTimeOffset observedAtUtc, CancellationToken cancellationToken)
     {
         // Roblox search is discovery-only: current Collectible rows can contain placeholder
         // price/sales fields. Hydrate IDs through batch details before filtering/scoring.
@@ -447,7 +451,7 @@ public sealed class UgcHunterService
             item.PrimaryMarketVerified,
             item.IsEmissive,
             item.IsPbr,
-            item.CreatedAtUtc)).ToList(), discovery.IsPartial, discovery.InvalidatedAssetIds);
+            item.CreatedAtUtc)).ToList(), discovery.IsPartial, discovery.InvalidatedAssetIds, discovery.DirectChecks);
     }
     private async Task<HttpResponseMessage> SendSearchRequestWithRetryAsync(string url, CancellationToken cancellationToken)
     {
@@ -973,6 +977,8 @@ public sealed record UgcHunterMarketSnapshot(
     // Old snapshots predate price-integrity exclusions. Never restore their
     // historical BUY labels or numeric scores as if they were screened.
     public int PriceIntegrityPolicyVersion { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<long, UgcDirectCheck> DirectChecks { get; init; } = new Dictionary<long, UgcDirectCheck>();
     public bool IsPartial { get; init; }
     public IReadOnlyList<long> InvalidatedAssetIds { get; init; } = Array.Empty<long>();
 }

@@ -55,12 +55,15 @@ public sealed record RobloxUgcCatalogCandidate(
     public DateTimeOffset? CreatedAtUtc { get; init; }
 }
 
+public sealed record UgcDirectCheck(bool InAutomaticSelection, string Verification);
+
 public sealed record RobloxUgcDiscoveryResult(
     IReadOnlyList<RobloxUgcCatalogCandidate> Items,
     int DiscoveredCount,
     int HydratedCount)
 {
     public bool IsPartial { get; init; }
+    public IReadOnlyDictionary<long, UgcDirectCheck> DirectChecks { get; init; } = new Dictionary<long, UgcDirectCheck>();
     public IReadOnlyList<long> InvalidatedAssetIds { get; init; } = Array.Empty<long>();
 }
 
@@ -80,7 +83,8 @@ public sealed class RobloxUgcDiscoveryService
         int Budget,
         double Weight,
         bool ReserveRecent = false,
-        bool ReserveEmotes = false);
+        bool ReserveEmotes = false,
+        string? CategoryLane = null);
 
     private sealed class DiscoverySignal
     {
@@ -154,11 +158,24 @@ public sealed class RobloxUgcDiscoveryService
             ReserveEmotes: true),
     ];
 
-    private static IReadOnlyList<DiscoveryFeed> BuildDiscoveryFeeds(long rotation)
+    private readonly Dictionary<string, int> _categoryVisits = new();
+    private int _categorySlots = 2;
+    private readonly object _recheckGate = new();
+    private readonly Dictionary<long, (DateTimeOffset Checked, DateTimeOffset Attempted)> _recentOffers = new();
+
+    public void SetCategorySearchSlots(int slots) =>
+        Volatile.Write(ref _categorySlots, UgcDiscoverySelectionPolicy.CategorySlots(slots));
+
+    private IReadOnlyList<DiscoveryFeed> BuildDiscoveryFeeds(long rotation)
     {
         var (pairRotation, offset) = UgcDiscoverySelectionPolicy.LeadingFeed(rotation);
-        var feeds = DiscoveryFeeds.Concat(UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(pairRotation)
-            .Select(keyword =>
+        var slots = Volatile.Read(ref _categorySlots);
+        var categories = slots == 2 ? UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(pairRotation)
+            : UgcDiscoverySelectionPolicy.LeastCoveredCategories(_categoryVisits, rotation, slots);
+        IEnumerable<DiscoveryFeed> broad = slots == 2 ? DiscoveryFeeds : DiscoveryFeeds.Take(3)
+            .Skip((int)(rotation % 3)).Concat(DiscoveryFeeds.Take((int)(rotation % 3))).Take(5 - slots)
+            .Append(DiscoveryFeeds[3]);
+        var feeds = broad.Concat(categories.Select(keyword =>
             {
                 var query = "https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&Limit=30&Keyword=" +
                     Uri.EscapeDataString(keyword);
@@ -183,14 +200,23 @@ public sealed class RobloxUgcDiscoveryService
                 // Incompatible categories retain the existing keyword search.
                 var primary = typed.Item1 == 0 ? keywordFeed : new Uri(
                     $"https://catalog.roblox.com/v1/search/items/details?Category={typed.Item1}&Subcategory={typed.Item2}&salesTypeFilter=2&Limit=30" + sort);
-                var useKeyword = typed.Item1 == 0 || (rotation / UgcDiscoverySelectionPolicy.CategoryPairCount) % 3 == 2;
+                var useKeyword = typed.Item1 == 0 || (slots == 2
+                    ? rotation / UgcDiscoverySelectionPolicy.CategoryPairCount % 3 == 2
+                    : _categoryVisits.GetValueOrDefault(keyword) % 3 == 2);
                 return new DiscoveryFeed("category-" + keyword.ToLowerInvariant() + (useKeyword ? "-keyword" : "-typed"),
                     useKeyword ? keywordFeed : primary,
                     useKeyword ? ceiling > 0 ? new Uri(query + "&SortType=3") : null : keywordFeed,
-                    MaxPages: 1, Budget: 30, Weight: 0.65d, ReserveEmotes: keyword == "Emote");
+                    MaxPages: 1, Budget: 30, Weight: 0.65d, ReserveEmotes: keyword == "Emote", CategoryLane: keyword);
             })).ToArray();
         // Rotate the leading feed as well as the selected IDs. Even if every
         // scan is cut short by throttling, categories get an opportunity.
+        if (slots > 2)
+        {
+            var broadCount = 6 - slots;
+            // Start half the passes with the least-covered category. This
+            // gives categories airtime even if Roblox cuts a pass short.
+            offset = rotation % 2 == 0 ? broadCount : (int)(rotation / 2 % broadCount);
+        }
         return feeds.Skip(offset).Concat(feeds.Take(offset)).ToArray();
     }
 
@@ -235,10 +261,16 @@ public sealed class RobloxUgcDiscoveryService
         IReadOnlyList<long>? priorityAssetIds = null)
     {
         var priority = (priorityAssetIds ?? []).Where(id => id > 0).Distinct().Take(8).ToArray();
+        var checks = priority.ToDictionary(id => id, _ => new UgcDirectCheck(false, "Creator stock could not be verified."));
+        void Report(long id, string message)
+        {
+            if (checks.TryGetValue(id, out var existing))
+                checks[id] = existing with { Verification = message };
+        }
         // Don't advance the search cursors while item details cannot be
         // verified. Keep the current page available for the next scan.
         if (_clock.GetUtcNow() < _detailsRetryAtUtc)
-            return new RobloxUgcDiscoveryResult([], 0, 0) { IsPartial = true };
+            return new RobloxUgcDiscoveryResult([], 0, 0) { IsPartial = true, DirectChecks = checks };
         DiscoveryIdSet discovery;
         try
         {
@@ -250,11 +282,16 @@ public sealed class RobloxUgcDiscoveryService
             // still respects the separate detail and Marketplace cooldowns.
             discovery = new([], 0, 0, true, true);
         }
-        if (priority.Length > 0)
-            discovery = discovery with { Ids = priority.Concat(discovery.Ids).Distinct().Take(MaxDiscoveryIds).ToArray() };
+        var automatic = discovery.Ids.ToHashSet();
+        var recheck = _expandDiscovery && Volatile.Read(ref _categorySlots) > 2 && !discovery.FromCache
+            ? ReserveOfferRechecks(automatic, priority) : [];
+        foreach (var id in priority)
+            checks[id] = checks[id] with { InAutomaticSelection = automatic.Contains(id) || recheck.Contains(id) };
+        if (priority.Length > 0 || recheck.Length > 0)
+            discovery = discovery with { Ids = priority.Concat(recheck).Concat(discovery.Ids).Distinct().Take(MaxDiscoveryIds).ToArray() };
 
         if (_clock.GetUtcNow() < _detailsRetryAtUtc)
-            return new RobloxUgcDiscoveryResult([], discovery.Ids.Length, 0) { IsPartial = true };
+            return new RobloxUgcDiscoveryResult([], discovery.Ids.Length, 0) { IsPartial = true, DirectChecks = checks };
         if (discovery.Ids.Length == 0)
         {
             _logger.Info("UGC Hunter discovery returned no UGC Collectible asset IDs.");
@@ -316,6 +353,7 @@ public sealed class RobloxUgcDiscoveryService
             // Never use its remaining count, seller book, or resale price as proof.
             if (string.IsNullOrWhiteSpace(candidate.CollectibleItemId))
             {
+                Report(candidate.AssetId, "Roblox didn't provide a collectible ID for creator-stock verification.");
                 missingCollectibleId++;
                 rejectedUnavailable++;
                 rejectedCandidates.Add(candidate);
@@ -323,6 +361,7 @@ public sealed class RobloxUgcDiscoveryService
             }
             if (!marketplace.TryGetValue(candidate.CollectibleItemId, out var authoritative))
             {
+                Report(candidate.AssetId, "Roblox didn't return a creator-stock quote.");
                 missingMarketplaceQuote++;
                 rejectedUnavailable++;
                 rejectedCandidates.Add(candidate);
@@ -332,12 +371,15 @@ public sealed class RobloxUgcDiscoveryService
                 candidate.AssetId, candidate.CollectibleItemId, authoritative);
             if (reason is not null)
             {
+                var confirmedWithdrawal = UgcActiveStockPolicy.IsConfirmedWithdrawal(
+                    candidate.AssetId, candidate.CollectibleItemId, authoritative);
+                Report(candidate.AssetId, confirmedWithdrawal ? "No creator stock available to buy in the Shop." :
+                    "Creator stock could not be verified.");
                 invalidOriginalStock++;
                 rejectedUnavailable++;
                 rejectedCandidates.Add(candidate);
                 rejectionReasons[reason] = rejectionReasons.GetValueOrDefault(reason) + 1;
-                if (UgcActiveStockPolicy.IsConfirmedWithdrawal(
-                    candidate.AssetId, candidate.CollectibleItemId, authoritative))
+                if (confirmedWithdrawal)
                     invalidatedAssetIds.Add(candidate.AssetId);
                 else
                     uncertainQuote = true;
@@ -345,6 +387,7 @@ public sealed class RobloxUgcDiscoveryService
             }
 
             verified++;
+            Report(candidate.AssetId, "Verified creator stock.");
             candidates.Add(candidate with
             {
                 Price = authoritative.Price!.Value,
@@ -381,8 +424,40 @@ public sealed class RobloxUgcDiscoveryService
         Volatile.Write(ref _recentVerifiedIds, candidates.Select(x => x.AssetId)
             .Concat(Volatile.Read(ref _recentVerifiedIds))
             .Where(x => !invalidatedAssetIds.Contains(x)).Distinct().Take(300).ToHashSet());
+        if (_expandDiscovery && Volatile.Read(ref _categorySlots) > 2)
+        {
+            lock (_recheckGate)
+            {
+                foreach (var c in candidates)
+                    if (c.AssetType != 61 &&
+                        UgcActiveStockPolicy.CanShowInStock(true, c.UnitsAvailable, c.TotalQuantity, includeEarlier: true) &&
+                        UgcActiveStockPolicy.IsWithinScannerAge(c.CreatedAtUtc, _clock.GetUtcNow()) &&
+                        UgcCategoryPrimaryPricePolicy.October2026TypicalOriginalReference(c.AssetType,
+                            UgcCategoryPrimaryPricePolicy.MaterialClass(c.IsEmissive, c.IsPbr)) is { } cap && c.Price <= cap)
+                        _recentOffers[c.AssetId] = (c.VerifiedAtUtc ?? _clock.GetUtcNow(), _clock.GetUtcNow());
+                foreach (var id in invalidatedAssetIds)
+                    _recentOffers.Remove(id);
+                foreach (var row in _recentOffers.OrderByDescending(x => x.Value.Checked).Skip(96).ToArray())
+                    _recentOffers.Remove(row.Key);
+            }
+        }
         return new RobloxUgcDiscoveryResult(candidates, discovery.Ids.Length, hydratedRows)
-        { IsPartial = isPartial, InvalidatedAssetIds = invalidatedAssetIds.ToArray() };
+        { IsPartial = isPartial, InvalidatedAssetIds = invalidatedAssetIds.ToArray(), DirectChecks = checks };
+    }
+
+    private long[] ReserveOfferRechecks(IReadOnlySet<long> automatic, IReadOnlyList<long> priority)
+    {
+        var now = _clock.GetUtcNow();
+        lock (_recheckGate)
+        {
+            var ids = _recentOffers.Where(x => now - x.Value.Attempted >= TimeSpan.FromMinutes(3) &&
+                    now - x.Value.Checked < TimeSpan.FromHours(2) &&
+                    !automatic.Contains(x.Key) && !priority.Contains(x.Key))
+                .OrderBy(x => x.Value.Attempted).Select(x => x.Key).Take(8).ToArray();
+            foreach (var id in ids)
+                _recentOffers[id] = (_recentOffers[id].Checked, now);
+            return ids;
+        }
     }
 
     private async Task<HydrationResult> HydrateBatchResilientAsync(long[] batch, CancellationToken cancellationToken)
@@ -626,9 +701,14 @@ public sealed class RobloxUgcDiscoveryService
                 await Task.Delay(InterPageDelay, cancellationToken).ConfigureAwait(false);
             }
 
-            if (producedPage) feedsUsed++;
+            if (producedPage)
+            {
+                feedsUsed++;
+                if (feed.CategoryLane is { } category)
+                    _categoryVisits[category] = _categoryVisits.GetValueOrDefault(category) + 1;
+            }
             if (idsFromFeed.Count > 0)
-                feedIdLists.Add(idsFromFeed.OrderBy(id => _expandDiscovery && _recentSelections.Contains(id) && signals[id].OfferHint < 2)
+                feedIdLists.Add(idsFromFeed.OrderBy(id => _expandDiscovery && _recentSelections.Contains(id))
                     .ThenByDescending(id => signals[id].OfferHint).ToArray());
             // Retry-After applies to the entire scanner, not just one feed.
             if (discoveryRateLimited)
@@ -647,7 +727,7 @@ public sealed class RobloxUgcDiscoveryService
         // repeat snapshot still fills any unused slots and rechecks old offers.
         bool RecentlySelected(long id) => _expandDiscovery && _recentSelections.Contains(id);
         var ordered = signals.Values
-            .OrderBy(x => RecentlySelected(x.AssetId) && x.OfferHint < 2)
+            .OrderBy(x => RecentlySelected(x.AssetId))
             .ThenByDescending(x => x.CompositeScore)
             .ThenByDescending(x => x.FeedHits)
             .ThenBy(x => x.BestRank)
@@ -656,9 +736,9 @@ public sealed class RobloxUgcDiscoveryService
 
         var preferred = UgcDiscoverySelectionPolicy.Select(
             ordered, feedIdLists,
-            recentIds.OrderBy(id => RecentlySelected(id) && signals[id].OfferHint < 2)
+            recentIds.OrderBy(id => RecentlySelected(id))
                 .ThenByDescending(id => signals[id].OfferHint).ToArray(),
-            emoteIds.OrderBy(id => RecentlySelected(id) && signals[id].OfferHint < 2)
+            emoteIds.OrderBy(id => RecentlySelected(id))
                 .ThenByDescending(id => signals[id].OfferHint).ToArray(), MaxDiscoveryIds, assetTypes, rotation);
         var selected = _expandDiscovery
             ? _discoveryBacklog.SelectAndRemember(preferred, ordered, assetTypes,

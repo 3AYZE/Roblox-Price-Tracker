@@ -71,6 +71,8 @@ internal static partial class Program
             ("UGC discovery suppresses repeated unsupported routes", TestUgcDiscoverySuppressesUnsupportedRouteAsync),
             ("UGC discovery stops all feeds after a terminal HTTP 429", TestUgcDiscoveryStopsOnRateLimitAsync),
             ("UGC discovery resumes the next catalog page after throttling", TestUgcDiscoveryResumesAfterThrottleAsync),
+            ("UGC category multiplier reassigns six pages and rotates verified stock rechecks", TestUgcCategoryMultiplierAsync),
+            ("UGC Check Link explains price, age, edition, and sell-through without relaxing filters", TestUgcDirectCheckExplanationAsync),
             ("UGC search expands, revisits fresh listings, and verifies screenshot examples automatically", TestUgcExpandingSearchAsync),
             ("Four reported UGC listings are verified directly during search cooldown", TestReportedUgcListingsAsync),
             ("UGC discovery keeps valid rows from a partially bad detail batch", TestUgcDiscoveryRecoversPartialBadDetailBatchAsync),
