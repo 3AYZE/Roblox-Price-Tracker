@@ -91,6 +91,8 @@ public sealed class UgcHunterServiceFacade : IDisposable
         }
     }
 
+    public void PrioritizeAsset(long assetId) => _inner.PrioritizeAsset(assetId);
+
     public async Task<UgcHunterMarketSnapshot> RefreshAsync(CancellationToken cancellationToken = default,
         IProgress<UgcHunterMarketSnapshot>? progress = null)
     {
