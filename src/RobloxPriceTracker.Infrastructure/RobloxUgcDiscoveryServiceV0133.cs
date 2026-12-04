@@ -114,7 +114,7 @@ public sealed class RobloxUgcDiscoveryService
     private sealed record FeedResume(Uri Endpoint, string Cursor, int PageIndex, DateTimeOffset StartedAt, bool RefreshHead = false);
     private readonly Dictionary<string, FeedResume> _feedResumes = new(StringComparer.Ordinal);
     private readonly HashSet<Uri> _unsupportedCategoryRoutes = new();
-    private readonly UgcDiscoveryBacklog _discoveryBacklog = new();
+    private readonly UgcDiscoveryBacklog _discoveryBacklog;
     private readonly Queue<long> _recentSelectionOrder = new();
     private readonly HashSet<long> _recentSelections = new();
     private const int RecentSelectionLimit = MaxDiscoveryIds * 5;
@@ -241,6 +241,10 @@ public sealed class RobloxUgcDiscoveryService
     private readonly bool _expandDiscovery;
     private readonly TimeProvider _clock;
     private readonly SemaphoreSlim _discoveryGate = new(1, 1);
+    private readonly SemaphoreSlim _pipelineGate = new(1, 1);
+    private readonly string? _progressPath;
+    private bool _progressLoaded;
+    private UgcPendingCandidate[] _inFlight = [];
     private DiscoveryIdSet? _cachedDiscovery;
     private long _categoryRotation;
     private DateTimeOffset _cachedDiscoveryExpiresAtUtc;
@@ -248,19 +252,106 @@ public sealed class RobloxUgcDiscoveryService
     private DateTimeOffset _detailsRetryAtUtc;
     private string? _anonymousCsrfToken;
 
-    public RobloxUgcDiscoveryService(HttpClient httpClient, AppLogger logger, bool expandDiscovery = true, TimeProvider? clock = null)
+    public RobloxUgcDiscoveryService(HttpClient httpClient, AppLogger logger, bool expandDiscovery = true, TimeProvider? clock = null, string? progressPath = null)
     {
         _httpClient = httpClient;
         _logger = logger;
         _marketplaceItems = new RobloxMarketplaceItemService(httpClient, logger);
         _expandDiscovery = expandDiscovery;
         _clock = clock ?? TimeProvider.System;
+        _progressPath = expandDiscovery ? progressPath : null;
+        _discoveryBacklog = new UgcDiscoveryBacklog(_progressPath is null
+            ? TimeSpan.FromMinutes(40) : UgcSavedIndexPolicy.MaximumAge);
     }
 
     public async Task<RobloxUgcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken = default,
-        IReadOnlyList<long>? priorityAssetIds = null)
+        IReadOnlyList<long>? priorityAssetIds = null, IReadOnlyList<long>? recheckAssetIds = null)
+    {
+        await _pipelineGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await LoadCheckpointAsync(cancellationToken).ConfigureAwait(false);
+            var result = await DiscoverCoreAsync(cancellationToken, priorityAssetIds, recheckAssetIds).ConfigureAwait(false);
+            if (_inFlight.Length > 0)
+            {
+                // If discovery or hydrate threw before reaching here, keep
+                // the saved in-flight batch available for a restart.
+                if (!result.IsPartial) _inFlight = [];
+                else
+                {
+                    var completed = result.Items.Select(x => x.AssetId).Concat(result.InvalidatedAssetIds).ToHashSet();
+                    _inFlight = _inFlight.Where(x => !completed.Contains(x.Id)).ToArray();
+                }
+                await SaveCheckpointAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return result;
+        }
+        catch (RobloxUgcDiscoveryException)
+        {
+            // A first-page throttle may not have generated a candidate batch.
+            await SaveCheckpointAsync(cancellationToken).ConfigureAwait(false);
+            throw;
+        }
+        finally { _pipelineGate.Release(); }
+    }
+
+    private async Task LoadCheckpointAsync(CancellationToken cancellationToken)
+    {
+        if (_progressLoaded || _progressPath is null) return;
+        var disk = await SafeJsonStore.LoadWithRecoveryAsync<UgcSearchCheckpoint>(_progressPath,
+            logger: _logger, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var now = _clock.GetUtcNow();
+        if (disk is { Schema: 1 } && disk.SavedAt <= now && now - disk.SavedAt <= UgcSavedIndexPolicy.MaximumAge)
+        {
+            _categoryRotation = Math.Clamp(disk.Rotation, 0, 1_000_000_000);
+            foreach (var row in (disk.Cursors ?? []).Take(64))
+            {
+                if (string.IsNullOrWhiteSpace(row.Name) || row.Name.Length > 90 || row.StartedAt > now ||
+                    now - row.StartedAt >= FeedSweepLifetime || row.PageIndex is < 1 or >= 100_000 ||
+                    string.IsNullOrWhiteSpace(row.Cursor) || row.Cursor.Length > 2048 || row.Cursor.Any(char.IsControl) ||
+                    !Uri.TryCreate(row.Endpoint, UriKind.Absolute, out var endpoint)) continue;
+                // The URL is matched against the feed's hardcoded endpoints
+                // before use; the checkpoint cannot introduce new endpoints.
+                _feedResumes[row.Name] = new(endpoint, row.Cursor, row.PageIndex, row.StartedAt, row.RefreshHead);
+            }
+
+            foreach (var id in (disk.RecentlySelected ?? []).Where(id => id > 0).Distinct().Take(RecentSelectionLimit))
+            {
+                _recentSelections.Add(id);
+                _recentSelectionOrder.Enqueue(id);
+            }
+            _discoveryBacklog.Restore((disk.InFlight ?? []).Concat(disk.Pending ?? []), now);
+            _searchRetryAtUtc = RestoreDeadline(disk.SearchRetryAt, now);
+            _detailsRetryAtUtc = RestoreDeadline(disk.DetailsRetryAt, now);
+        }
+        _progressLoaded = true;
+    }
+
+    private static DateTimeOffset RestoreDeadline(DateTimeOffset deadline, DateTimeOffset now) =>
+        deadline > now && deadline - now <= TimeSpan.FromHours(1) ? deadline : default;
+
+    private async Task SaveCheckpointAsync(CancellationToken cancellationToken)
+    {
+        if (_progressPath is null) return;
+        try
+        {
+            var checkpoint = new UgcSearchCheckpoint(1, _categoryRotation, _clock.GetUtcNow(),
+                _searchRetryAtUtc, _detailsRetryAtUtc,
+                _feedResumes.Select(x => new UgcFeedCheckpoint(x.Key, x.Value.Endpoint.AbsoluteUri,
+                    x.Value.Cursor, x.Value.PageIndex, x.Value.StartedAt, x.Value.RefreshHead)).ToArray(),
+                _discoveryBacklog.Snapshot(), _inFlight, _recentSelectionOrder.ToArray());
+            await SafeJsonStore.SaveWithBackupAsync(_progressPath, checkpoint, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        { _logger.Info($"UGC search progress could not be saved: {ex.Message}"); }
+    }
+
+    private async Task<RobloxUgcDiscoveryResult> DiscoverCoreAsync(CancellationToken cancellationToken,
+        IReadOnlyList<long>? priorityAssetIds, IReadOnlyList<long>? recheckAssetIds)
     {
         var priority = (priorityAssetIds ?? []).Where(id => id > 0).Distinct().Take(8).ToArray();
+        var rechecks = (recheckAssetIds ?? []).Where(id => id > 0).Distinct().Take(8).ToArray();
         var checks = priority.ToDictionary(id => id, _ => new UgcDirectCheck(false, "Creator stock could not be verified."));
         void Report(long id, string message)
         {
@@ -276,19 +367,22 @@ public sealed class RobloxUgcDiscoveryService
         {
             discovery = await GetDiscoveryIdsAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (RobloxUgcDiscoveryException) when (priority.Length > 0)
+        catch (RobloxUgcDiscoveryException) when (priority.Length > 0 || rechecks.Length > 0)
         {
             // An explicitly known ID does not depend on search. Verification
             // still respects the separate detail and Marketplace cooldowns.
             discovery = new([], 0, 0, true, true);
         }
         var automatic = discovery.Ids.ToHashSet();
-        var recheck = _expandDiscovery && Volatile.Read(ref _categorySlots) > 2 && !discovery.FromCache
-            ? ReserveOfferRechecks(automatic, priority) : [];
+        var reserved = _expandDiscovery && Volatile.Read(ref _categorySlots) > 2 && !discovery.FromCache
+            ? ReserveOfferRechecks(automatic, priority.Concat(rechecks).ToArray()) : [];
         foreach (var id in priority)
-            checks[id] = checks[id] with { InAutomaticSelection = automatic.Contains(id) || recheck.Contains(id) };
-        if (priority.Length > 0 || recheck.Length > 0)
-            discovery = discovery with { Ids = priority.Concat(recheck).Concat(discovery.Ids).Distinct().Take(MaxDiscoveryIds).ToArray() };
+            checks[id] = checks[id] with { InAutomaticSelection = automatic.Contains(id) || rechecks.Contains(id) || reserved.Contains(id) };
+        if (rechecks.Length > 0)
+            Volatile.Write(ref _recentVerifiedIds, rechecks.Concat(Volatile.Read(ref _recentVerifiedIds))
+                .Distinct().Take(300).ToHashSet());
+        if (priority.Length > 0 || rechecks.Length > 0 || reserved.Length > 0)
+            discovery = discovery with { Ids = priority.Concat(rechecks).Concat(reserved).Concat(discovery.Ids).Distinct().Take(MaxDiscoveryIds).ToArray() };
 
         if (_clock.GetUtcNow() < _detailsRetryAtUtc)
             return new RobloxUgcDiscoveryResult([], discovery.Ids.Length, 0) { IsPartial = true, DirectChecks = checks };
@@ -541,6 +635,8 @@ public sealed class RobloxUgcDiscoveryService
             var rotation = _categoryRotation++;
             var refreshed = await DiscoverIdsFromFeedsAsync(BuildDiscoveryFeeds(rotation),
                 cancellationToken, rotation).ConfigureAwait(false);
+            if (_progressPath is not null)
+                await SaveCheckpointAsync(cancellationToken).ConfigureAwait(false);
             if (!refreshed.IsPartial || refreshed.Ids.Length > 0)
             {
                 _cachedDiscovery = refreshed with { FromCache = false };
@@ -586,9 +682,10 @@ public sealed class RobloxUgcDiscoveryService
             // cursor so the next visit covers new ground at the same request rate.
             if (_expandDiscovery && _feedResumes.TryGetValue(feed.Name, out var resume))
             {
-                if (startedAt - resume.StartedAt < FeedSweepLifetime)
+                if (startedAt - resume.StartedAt < FeedSweepLifetime &&
+                    (feed.PrimaryEndpoint.Equals(resume.Endpoint) || feed.FallbackEndpoint?.Equals(resume.Endpoint) == true))
                 {
-                    activeEndpoint = resume.Endpoint;
+                    activeEndpoint = feed.PrimaryEndpoint.Equals(resume.Endpoint) ? feed.PrimaryEndpoint : feed.FallbackEndpoint!;
                     if (resume.RefreshHead)
                         suspendedSweep = resume;
                     else
@@ -680,7 +777,8 @@ public sealed class RobloxUgcDiscoveryService
 
                     var next = GetNextPageCursor(document.RootElement);
                     pageIndex++;
-                    if (string.Equals(cursor, next, StringComparison.Ordinal) || pageIndex >= MaxPagesPerFeedSweep)
+                    if (string.Equals(cursor, next, StringComparison.Ordinal) ||
+                        (_progressPath is null && pageIndex >= MaxPagesPerFeedSweep))
                         next = null;
                     cursor = next;
                     if (_expandDiscovery)
@@ -753,6 +851,9 @@ public sealed class RobloxUgcDiscoveryService
                 if (_recentSelectionOrder.Count > RecentSelectionLimit)
                     _recentSelections.Remove(_recentSelectionOrder.Dequeue());
             }
+        if (_progressPath is not null)
+            _inFlight = selected.Select(id => new UgcPendingCandidate(id, assetTypes.GetValueOrDefault(id),
+                signals.TryGetValue(id, out var signal) ? Math.Max(0, signal.OfferHint) : 0, _clock.GetUtcNow())).ToArray();
         return new DiscoveryIdSet(selected, feedsUsed, pagesUsed, FromCache: false,
             IsPartial: firstFailure is not null || discoveryRateLimited);
     }

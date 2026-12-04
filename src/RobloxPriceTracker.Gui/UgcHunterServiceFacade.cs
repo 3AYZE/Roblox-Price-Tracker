@@ -3,12 +3,13 @@ namespace RobloxPriceTracker.Gui;
 /// <summary>
 /// Coalesces UGC Hunter refreshes into one asynchronous scan. Callers await the
 /// completed result instead of receiving a stale snapshot while a detached scan runs.
-/// The last successful snapshot is persisted for recovery, not treated as live stock.
+/// The bounded verified index survives restarts, without treating restored stock as live.
 /// </summary>
 public sealed class UgcHunterServiceFacade : IDisposable
 {
     private static readonly TimeSpan MinimumLiveRefreshInterval = TimeSpan.FromSeconds(45);
-    private static readonly TimeSpan MaximumDiskSnapshotAge = TimeSpan.FromHours(6);
+    private const int IndexedRechecksPerScan = 8;
+    private readonly Dictionary<long, DateTimeOffset> _indexRecheckAttempts = new();
 
     private static readonly JsonSerializerOptions SnapshotJsonOptions = new()
     {
@@ -55,22 +56,12 @@ public sealed class UgcHunterServiceFacade : IDisposable
 
                 if (persisted is not null)
                 {
-                    var age = DateTimeOffset.UtcNow - persisted.ObservedAtUtc;
-                    if (age < TimeSpan.Zero) age = TimeSpan.Zero;
-                    if (age <= MaximumDiskSnapshotAge && SnapshotMatchesEntryPricePolicy(persisted))
+                    if (persisted.PriceIntegrityPolicyVersion == 7)
                     {
-                        _cachedSnapshot = persisted;
-                        _logger.Info($"UGC Hunter restored cached snapshot with {persisted.Items.Count} item(s), age {age.TotalMinutes:0.#}m.");
-                    }
-                    else if (age > MaximumDiskSnapshotAge)
-                    {
-                        _logger.Info($"UGC Hunter ignored cached snapshot older than {MaximumDiskSnapshotAge.TotalHours:0}h.");
-                    }
-                    else
-                    {
-                        _logger.Info(
-                            "UGC Hunter ignored an old or invalid snapshot; " +
-                            "a fresh price-integrity evaluation is required.");
+                        var rows = UgcSavedIndexPolicy.Merge([], persisted.Items, persisted.InvalidatedAssetIds,
+                            x => x.AssetId, x => x.ObservedAtUtc, CanIndex, DateTimeOffset.UtcNow)
+                            .Select(x => x with { IsSavedOnly = true }).ToArray();
+                        _cachedSnapshot = persisted with { Items = rows, IsIndexView = true };
                     }
                 }
             }
@@ -89,6 +80,13 @@ public sealed class UgcHunterServiceFacade : IDisposable
         {
             _initializeGate.Release();
         }
+    }
+
+    public async Task<UgcHunterMarketSnapshot?> LoadIndexAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await InitializeAsync(cancellationToken).ConfigureAwait(false);
+        lock (_stateGate) return _cachedSnapshot;
     }
 
     public void SetCategorySearchSlots(int slots) => _inner.SetCategorySearchSlots(slots);
@@ -121,25 +119,43 @@ public sealed class UgcHunterServiceFacade : IDisposable
     private async Task<UgcHunterMarketSnapshot> RefreshLiveAndCacheAsync(CancellationToken cancellationToken,
         IProgress<UgcHunterMarketSnapshot>? progress)
     {
-        var snapshot = await _inner.RefreshAsync(cancellationToken, progress).ConfigureAwait(false);
-
+        var now = DateTimeOffset.UtcNow;
+        long[] rechecks;
         lock (_stateGate)
         {
-            // Partial results are useful in the active UI, but must not
-            // replace the last complete recovery file with incomplete data.
-            if (snapshot.IsPartial)
-            {
-                _logger.Info($"UGC stock verification incomplete; retained recovery snapshot ({_cachedSnapshot?.Items.Count ?? 0} previous items).");
-                return snapshot;
-            }
-            _cachedSnapshot = snapshot;
+            var rows = _cachedSnapshot?.Items ?? [];
+            var ids = rows.Select(x => x.AssetId).ToHashSet();
+            foreach (var id in _indexRecheckAttempts.Keys.Where(id => !ids.Contains(id)).ToArray())
+                _indexRecheckAttempts.Remove(id);
+            rechecks = rows.Where(x => x.AssetType != 61 && (now - x.ObservedAtUtc >= TimeSpan.FromMinutes(3) || x.IsSavedOnly))
+                .Where(x => now - _indexRecheckAttempts.GetValueOrDefault(x.AssetId) >= TimeSpan.FromMinutes(3))
+                .OrderBy(x => _indexRecheckAttempts.GetValueOrDefault(x.AssetId))
+                .ThenByDescending(x => x.ObservedAtUtc)
+                .Select(x => x.AssetId).Take(IndexedRechecksPerScan).ToArray();
+            foreach (var id in rechecks) _indexRecheckAttempts[id] = now;
+        }
+
+        var snapshot = await _inner.RefreshAsync(cancellationToken, progress, rechecks).ConfigureAwait(false);
+        UgcHunterMarketSnapshot index;
+        lock (_stateGate)
+        {
+            // Each returned item has its own Marketplace evidence. Partial
+            // responses can add such rows but omission never means sold out.
+            var rows = UgcSavedIndexPolicy.Merge(_cachedSnapshot?.Items ?? [], snapshot.Items,
+                snapshot.InvalidatedAssetIds, x => x.AssetId, x => x.ObservedAtUtc,
+                CanIndex, DateTimeOffset.UtcNow);
+            index = snapshot with { Items = rows, IsIndexView = true, InvalidatedAssetIds = [] };
+            if (snapshot.Items.Count == 0 && snapshot.InvalidatedAssetIds.Count == 0 &&
+                rows.SequenceEqual(_cachedSnapshot?.Items ?? []))
+                return index;
+            _cachedSnapshot = index;
         }
 
         try
         {
             await SafeJsonStore.SaveWithBackupAsync(
                 _snapshotPath,
-                snapshot,
+                index,
                 SnapshotJsonOptions,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -152,17 +168,12 @@ public sealed class UgcHunterServiceFacade : IDisposable
             _logger.Error($"UGC Hunter snapshot cache could not be saved: {ex.Message}");
         }
 
-        return snapshot;
+        return index;
     }
 
-    private static bool SnapshotMatchesEntryPricePolicy(UgcHunterMarketSnapshot snapshot) =>
-        snapshot.PriceIntegrityPolicyVersion >= 7 &&
-        snapshot.Items.All(item =>
-            UgcHunterEntryPricePolicy.IsEligiblePrimaryPrice(item.Price) &&
-            item.BuyingPriceClassification is
-                (UgcCategoryBuyingPricePolicy.Good or UgcCategoryBuyingPricePolicy.Above or UgcCategoryBuyingPricePolicy.Insufficient) &&
-            item.PriceIntegrityClassification is
-                (UgcPriceIntegrityPolicy.Passed or UgcPriceIntegrityPolicy.Insufficient or UgcPriceIntegrityPolicy.Excluded));
+    private static bool CanIndex(UgcHunterItem item) =>
+        item.HasScannerBuyingPrice && item.CanShowStockAndAge(includeEarlier: true) &&
+        item.PriceIntegrityClassification is UgcPriceIntegrityPolicy.Passed or UgcPriceIntegrityPolicy.Insufficient;
 
     private void ThrowIfDisposed()
     {
