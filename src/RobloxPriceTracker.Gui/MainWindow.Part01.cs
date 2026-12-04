@@ -218,6 +218,20 @@ public partial class MainWindow : Window
             }
         }
 
+        try
+        {
+            var chartHistory = await _services.Repository.GetPriceChartHistoryAsync(
+                _watchlistRows.Select(row => row.ItemKey), cancellationToken: cancellationToken);
+            foreach (var row in _watchlistRows)
+            {
+                row.UpdateTrend(chartHistory.TryGetValue(row.ItemKey, out var points) ? points : []);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _services.Logger.Error($"Could not refresh price charts: {ex.Message}");
+        }
+
         IReadOnlyDictionary<long, RobloxResaleMarketData> resaleByAsset;
         try
         {

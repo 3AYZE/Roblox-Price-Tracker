@@ -100,6 +100,7 @@ internal static partial class Program
             ("UGC bounded discovery rotates beyond the fixed popular candidates", TestUgcDiscoveryMomentumRotationAsync),
             ("UGC live scanner cannot show overpriced or repriced accessories", TestUgcStrictScannerPriceAsync),
             ("UGC scanner requires half original supply sold and ignores age below one year", TestUgcSellThroughAndAgeAsync),
+            ("My Items charts get bounded real prices per asset", TestWatchlistPriceChartHistoryAsync),
             ("Lean tracker routes retired pages to UGC or My Items", TestTrackerWorkspaceNavigationAsync),
             ("My Items shows RAP and only complete seven-day sales", TestTrackedResaleSummaryAsync),
             ("UGC last-seen accessories and emotes survive returning to the scanner", TestUgcScannerReturnFromBackgroundAsync),

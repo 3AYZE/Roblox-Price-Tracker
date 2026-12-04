@@ -1,5 +1,11 @@
 # Roblox Price Tracker changelog
 
+## v0.16.1 — Restore My Items price charts
+
+- Restore the stock-style chart of recent observed resale prices per tracked item.
+- Remove the Updated column and the Last checked sort option. Monitoring timestamps and saved history are unchanged.
+- Load bounded chart histories together from local data without extra Roblox requests.
+
 ## v0.16.0 — UGC-first scanner and steadier refresh
 
 - Open to UGC Limiteds and keep My Items and Settings as the only other main screens.

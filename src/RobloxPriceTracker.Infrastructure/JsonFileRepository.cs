@@ -378,6 +378,48 @@ public sealed class JsonFileRepository
         }
     }
 
+    // One pass under the repository gate, with bounded retained chart points
+    // per tracked asset. Only actual positive resale prices are charted.
+    public async Task<IReadOnlyDictionary<ItemKey, IReadOnlyList<PriceHistoryEntry>>> GetPriceChartHistoryAsync(
+        IEnumerable<ItemKey> itemKeys, int pointsPerItem = 32, CancellationToken cancellationToken = default)
+    {
+        var keys = itemKeys.ToHashSet();
+        var limit = Math.Clamp(pointsPerItem, 0, 40);
+        var result = new Dictionary<ItemKey, IReadOnlyList<PriceHistoryEntry>>();
+        if (keys.Count == 0 || limit == 0) return result;
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await RefreshUnsafeAsync(cancellationToken).ConfigureAwait(false);
+            var histories = new Dictionary<ItemKey,
+                PriorityQueue<PriceHistoryEntry, (DateTimeOffset ObservedAtUtc, long PollSequence)>>();
+            foreach (var observation in _store.PriceHistory)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (observation.Price is not > 0 || !keys.Contains(observation.ItemKey)) continue;
+                if (!histories.TryGetValue(observation.ItemKey, out var window))
+                {
+                    window = new PriorityQueue<PriceHistoryEntry, (DateTimeOffset, long)>();
+                    histories.Add(observation.ItemKey, window);
+                }
+
+                var priority = (observation.ObservedAtUtc, observation.PollSequence);
+                if (window.Count < limit) window.Enqueue(observation, priority);
+                else window.EnqueueDequeue(observation, priority);
+            }
+
+            foreach (var (key, points) in histories)
+                result[key] = points.UnorderedItems.OrderBy(point => point.Priority)
+                    .Select(point => point.Element).ToArray();
+            return result;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<ProviderHealthEntry?> GetProviderHealthAsync(string provider, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);

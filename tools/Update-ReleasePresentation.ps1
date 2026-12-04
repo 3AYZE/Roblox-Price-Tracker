@@ -24,6 +24,7 @@ Requires the [.NET 9 Desktop Runtime](https://dotnet.microsoft.com/en-us/downloa
 
 ## What's new
 
+- **My Items** brings back a compact resale price chart for each tracked item and drops the Updated column.
 - **UGC Limiteds** opens first. The main navigation is UGC Limiteds, My Items, and Settings.
 - The scanner keeps previously verified listings visible as **Last seen** while it refreshes. Confirmed sellouts and listings that fail price rules still leave the list.
 - **My Items** still supports both Official and UGC Limiteds, with resale targets and alerts. Previously saved paper positions are under Settings → Saved Simulations.
