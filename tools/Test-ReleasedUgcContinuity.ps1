@@ -26,6 +26,9 @@ if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedH
     throw 'The stable download did not match the exact v0.16.2 release hash.'
 }
 Write-Host "Verified exact published v0.16.2: $expectedHash"
+$dist = Join-Path (Split-Path $PSScriptRoot -Parent) "dist"
+New-Item -ItemType Directory -Path $dist -Force | Out-Null
+Copy-Item $exe (Join-Path $dist "RobloxPriceTracker.exe")
 
 @{
     AutoUpdateEnabled = $false
@@ -64,7 +67,7 @@ function Select-Tab([string]$Id, [string]$Label) {
     Write-Host "Navigation UIA $Label selected=$active watchlist grid visible=$($null -ne $grid -and -not $grid.Current.IsOffscreen)"
     if (-not $active -or ($Id -eq 'WatchlistNav' -and ($null -eq $grid -or $grid.Current.IsOffscreen))) {
         $rectangle = $button.Current.BoundingRectangle
-        if ($rectangle.IsEmpty) { throw "Cannot click $Label: no screen bounds" }
+        if ($rectangle.IsEmpty) { throw "Cannot click ${Label}: no screen bounds" }
         $null = [UgcTestWindow]::SetForegroundWindow($handle)
         $null = [UgcTestWindow]::SetCursorPos([int]($rectangle.Left + $rectangle.Width / 2), [int]($rectangle.Top + $rectangle.Height / 2))
         [UgcTestWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
