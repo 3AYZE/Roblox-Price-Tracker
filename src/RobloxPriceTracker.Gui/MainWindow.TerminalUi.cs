@@ -54,8 +54,8 @@ public partial class MainWindow : Window
     private TextBlock? _portfolioPnlText;
     private TextBlock? _portfolioWinRateText;
     private TextBlock? _portfolioStatusText;
-    private DispatcherTimer? _hunterTimer;
-    private bool _hunterRefreshInProgress;
+    private readonly UgcContinuousScanSchedule _ugcScanSchedule = new();
+    private bool _hunterRefreshInProgress => _ugcScanSchedule.IsRunning;
     private bool _hunterScanPartial;
     private bool _hunterRefreshFailed;
     private bool _portfolioRefreshInProgress;
@@ -102,16 +102,6 @@ public partial class MainWindow : Window
         _hunterView.Filter = FilterHunterRow;
         if (_hunterGrid is not null) _hunterGrid.ItemsSource = _hunterView;
         if (_portfolioGrid is not null) _portfolioGrid.ItemsSource = _paperRows;
-
-        _hunterTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
-        _hunterTimer.Tick += async (_, _) =>
-        {
-            if (_hunterPage?.Visibility == Visibility.Visible)
-            {
-                await RefreshHunterAsync(silent: true);
-            }
-        };
-        _hunterTimer.Start();
 
         ApplyTerminalPolish();
     }
@@ -689,8 +679,8 @@ public partial class MainWindow : Window
 
     private async Task RefreshHunterAsync(bool silent)
     {
-        if (_hunterRefreshInProgress) return;
-        _hunterRefreshInProgress = true;
+        if (!_ugcScanSchedule.TryBegin(DateTimeOffset.UtcNow)) return;
+        var outcome = UgcContinuousScanSchedule.Outcome.Failed;
         if (_hunterUpdatedText is not null) _hunterUpdatedText.Text = "Scanning Roblox Marketplace…";
         if (_hunterErrorText is not null && !silent) _hunterErrorText.Visibility = Visibility.Collapsed;
         var acceptPreview = true;
@@ -713,6 +703,8 @@ public partial class MainWindow : Window
             var selectedAssetId = (_hunterGrid?.SelectedItem as UgcHunterItem)?.AssetId;
             _hunterScanPartial = snapshot.IsPartial;
             _hunterRefreshFailed = false;
+            outcome = snapshot.IsPartial ? UgcContinuousScanSchedule.Outcome.Partial :
+                UgcContinuousScanSchedule.Outcome.Complete;
             if (_hunterLastRefreshUtc != snapshot.ObservedAtUtc)
             {
                 _hunterLastRefreshUtc = snapshot.ObservedAtUtc;
@@ -809,7 +801,8 @@ public partial class MainWindow : Window
         finally
         {
             acceptPreview = false;
-            _hunterRefreshInProgress = false;
+            _ugcScanSchedule.Finish(DateTimeOffset.UtcNow, outcome);
+            UpdateLiveDropScopeStatus();
         }
     }
 

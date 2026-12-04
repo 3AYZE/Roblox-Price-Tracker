@@ -101,9 +101,11 @@ public partial class MainWindow : Window
         }
 
         InitializeUpdateChecks();
-        if (!_backgroundLaunch && IsVisible && WindowState != WindowState.Minimized &&
-            _liveDropPage?.IsVisible == true)
-            _ = RefreshLiveDropsAsync(force: false);
+        if (!_ugcScanSchedule.IsStopped)
+        {
+            _liveDropTimer?.Start();
+            _ = RefreshContinuousUgcAsync();
+        }
     }
 
     private void Window_Closing(object? sender, CancelEventArgs e)
@@ -125,7 +127,7 @@ public partial class MainWindow : Window
         _startupDelayCts?.Cancel();
         _monitoringCts?.Cancel();
         _notificationTimer?.Stop();
-        _hunterTimer?.Stop();
+        _ugcScanSchedule.Stop();
         _liveDropTimer?.Stop();
         _analyzerCts?.Cancel();
         StopUpdateChecks();

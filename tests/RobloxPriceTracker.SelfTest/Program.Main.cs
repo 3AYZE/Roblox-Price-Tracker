@@ -104,6 +104,7 @@ internal static partial class Program
             ("Lean tracker routes retired pages to UGC or My Items", TestTrackerWorkspaceNavigationAsync),
             ("My Items shows RAP and only complete seven-day sales", TestTrackedResaleSummaryAsync),
             ("UGC last-seen accessories and emotes survive returning to the scanner", TestUgcScannerReturnFromBackgroundAsync),
+            ("UGC continuous scanner coalesces ticks and backs off until recovery", TestUgcContinuousScanScheduleAsync),
             ("UGC temporary Marketplace throttling does not invalidate a verified listing", TestUgcStockThrottlePreservesPriorRowsAsync),
             ("UGC incremental refresh retains fresh rows and rejects invalidated stock", TestUgcRefreshReconcileAsync),
             ("Marketplace HTTP 429 prevents fresh-ID request fanout", TestMarketplaceRateLimitCooldownAsync),

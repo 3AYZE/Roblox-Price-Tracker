@@ -123,16 +123,10 @@ public partial class MainWindow
         _hunterRows.CollectionChanged += (_, _) => QueueLiveDropRebuild();
         _officialRows.CollectionChanged += (_, _) => QueueLiveDropRebuild();
 
-        // Refresh only when the scanner is visible. No new background API polling.
-        _liveDropTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        _liveDropTimer.Tick += async (_, _) =>
-        {
-            if (_liveDropPage?.IsVisible != true || WindowState == WindowState.Minimized) return;
-            // Paint last-seen data before waiting for any network work.
-            RebuildLiveDropRows();
-            await RefreshLiveDropsAsync(force: false);
-        };
-        _liveDropTimer.Start();
+        // The app owns one UGC loop. The visible page and manual button
+        // share its scan gate; visibility only affects other catalog sources.
+        _liveDropTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+        _liveDropTimer.Tick += async (_, _) => await RefreshContinuousUgcAsync();
         Activated += async (_, _) =>
         {
             if (_liveDropScope != "UGC" || _liveDropPage?.IsVisible != true ||
@@ -140,6 +134,19 @@ public partial class MainWindow
             RebuildLiveDropRows();
             await RefreshLiveDropsAsync(force: false);
         };
+    }
+
+    private async Task RefreshContinuousUgcAsync()
+    {
+        await RefreshHunterAsync(silent: true);
+        if (_ugcScanSchedule.IsStopped || _liveDropPage?.IsVisible != true ||
+            WindowState == WindowState.Minimized) return;
+        // Age visible stock in place and refresh the selected ancillary source.
+        // Never queue another UGC pass simply because a timer tick arrived.
+        RebuildLiveDropRows();
+        if (!_liveDropBusy && (_liveDropScope == "Official" ||
+            _liveDropTypeFilter?.SelectedItem?.ToString() == "Animation Packs"))
+            await RefreshLiveDropsAsync(force: false);
     }
 
     private void SetLiveDropPageVisibility(string page)
@@ -258,9 +265,9 @@ public partial class MainWindow
                 x.PrimaryMarketVerified, x.UnitsAvailable, x.Price, x.ObservedAtUtc, now));
             _liveDropStatus.Text = verified == 0
                 ? (_hunterRefreshInProgress ? "Refreshing UGC original stock…" :
-                    _hunterRefreshFailed || _hunterScanPartial ? "UGC verification incomplete · retry later" :
+                    _hunterRefreshFailed || _hunterScanPartial ? "UGC verification incomplete · retries automatically" :
                     _hunterRows.Count > 0 ? "Showing last-seen listings · stock is not verified live" :
-                    "No verified in-stock UGC Limiteds found")
+                    "No verified in-stock UGC Limiteds yet · scanning automatically")
                 : $"Verified original-stock listings: {verified:N0} · " +
                   (_hunterLastRefreshUtc is { } last ? $"Last scan {last.ToLocalTime():h:mm tt}" : "Refresh to scan") +
                   " · Resale inventory excluded" +
