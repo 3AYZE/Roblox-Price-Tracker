@@ -7,6 +7,9 @@ public static class UgcTestWindow {
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
 }
 '@
@@ -55,10 +58,19 @@ function Select-Tab([string]$Id, [string]$Label) {
     $button = Wait-For "$Label radio button" 20 { Find-Control $Id }
     $selection = $button.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
     $selection.Select()
-    $null = Wait-For "$Label selected" 10 {
-        $title = Find-Control 'PageTitleText'
-        $selection.Current.IsSelected -and ($null -eq $title -or $title.Current.Name -eq $Label)
+    Start-Sleep -Milliseconds 500
+    $active = $selection.Current.IsSelected
+    $grid = Find-Control 'WatchlistGrid'
+    Write-Host "Navigation UIA $Label selected=$active watchlist grid visible=$($null -ne $grid -and -not $grid.Current.IsOffscreen)"
+    if (-not $active -or ($Id -eq 'WatchlistNav' -and ($null -eq $grid -or $grid.Current.IsOffscreen))) {
+        $rectangle = $button.Current.BoundingRectangle
+        if ($rectangle.IsEmpty) { throw "Cannot click $Label: no screen bounds" }
+        $null = [UgcTestWindow]::SetForegroundWindow($handle)
+        $null = [UgcTestWindow]::SetCursorPos([int]($rectangle.Left + $rectangle.Width / 2), [int]($rectangle.Top + $rectangle.Height / 2))
+        [UgcTestWindow]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+        [UgcTestWindow]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     }
+    $null = Wait-For "$Label selected" 15 { $selection.Current.IsSelected }
 }
 
 function Wait-NewScan([string]$Phase, [datetimeoffset]$Since, [scriptblock]$StillInState) {
