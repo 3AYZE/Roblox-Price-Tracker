@@ -127,6 +127,7 @@ try {
     $isolatedExe = Join-Path $isolatedDir 'RobloxPriceTracker.exe'
     Copy-Item $publishedExe $isolatedExe -Force
     Assert-LiteStartup $isolatedExe
+    & (Join-Path $PSScriptRoot 'Test-ReleasedUgcContinuity.ps1')
 
     $bytes = (Get-Item $publishedExe).Length
     Write-Step "Lite EXE size: $bytes bytes ($([Math]::Round($bytes / 1MB, 2)) MiB)."
