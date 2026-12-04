@@ -92,16 +92,18 @@ public sealed class RobloxUgcDiscoveryService
         public double Score { get; private set; }
         public int BestRank { get; private set; } = int.MaxValue;
         public int FeedHits => _feeds.Count;
+        public int OfferHint { get; private set; } = -1;
 
-        public void Observe(string feedName, int rank, double weight)
+        public void Observe(string feedName, int rank, double weight, int offerHint)
         {
+            OfferHint = Math.Max(OfferHint, offerHint);
             if (!_feeds.Add(feedName)) return;
             BestRank = Math.Min(BestRank, rank);
             var rankStrength = Math.Clamp(1d - (rank - 1d) / 120d, 0.08d, 1d);
             Score += weight * rankStrength * 100d;
         }
 
-        public double CompositeScore => Score + Math.Max(0, FeedHits - 1) * 18d;
+        public double CompositeScore => Score + Math.Max(0, FeedHits - 1) * 18d + OfferHint * 105d;
     }
 
     private sealed record DiscoveryIdSet(long[] Ids, int FeedsUsed, int PagesUsed, bool FromCache, bool IsPartial);
@@ -562,7 +564,7 @@ public sealed class RobloxUgcDiscoveryService
                             signals[id] = signal;
                         }
 
-                        signal.Observe(feed.Name, rank, feed.Weight);
+                        signal.Observe(feed.Name, rank, feed.Weight, pageHits[rowIndex].OfferHint);
                         if (idsFromFeedSeen.Add(id)) idsFromFeed.Add(id);
                         if (feed.ReserveRecent && recentSeen.Add(id)) recentIds.Add(id);
                         if (feed.ReserveEmotes && pageHits[rowIndex].AssetType == 61 &&
@@ -590,7 +592,8 @@ public sealed class RobloxUgcDiscoveryService
             }
 
             if (producedPage) feedsUsed++;
-            if (idsFromFeed.Count > 0) feedIdLists.Add(idsFromFeed);
+            if (idsFromFeed.Count > 0)
+                feedIdLists.Add(idsFromFeed.OrderByDescending(id => signals[id].OfferHint).ToArray());
             // Retry-After applies to the entire scanner, not just one feed.
             if (discoveryRateLimited)
             {
@@ -612,7 +615,8 @@ public sealed class RobloxUgcDiscoveryService
             .ToArray();
 
         var selected = UgcDiscoverySelectionPolicy.Select(
-            ordered, feedIdLists, recentIds, emoteIds, MaxDiscoveryIds, assetTypes, rotation);
+            ordered, feedIdLists, recentIds.OrderByDescending(id => signals[id].OfferHint).ToArray(),
+            emoteIds.OrderByDescending(id => signals[id].OfferHint).ToArray(), MaxDiscoveryIds, assetTypes, rotation);
         return new DiscoveryIdSet(selected.ToArray(), feedsUsed, pagesUsed, FromCache: false,
             IsPartial: firstFailure is not null || discoveryRateLimited);
     }
@@ -888,14 +892,16 @@ public static class RobloxUgcCatalogDiscoveryParser
     public static IReadOnlyList<long> ParseDiscoveryIds(JsonElement root) =>
         ParseDiscoveryHits(root).Select(x => x.Id).ToArray();
 
-    // Keep the search-row asset type only for diversity reservations. These rows
-    // are still discovery-only and never establish price, stock, or sale status.
-    public static IReadOnlyList<(long Id, int AssetType)> ParseDiscoveryHits(JsonElement root)
+    public readonly record struct DiscoveryHit(long Id, int AssetType, int OfferHint);
+
+    // Search-row fields are ranking hints within a fixed verification budget.
+    // They never establish actual price, availability, category, or sell-through.
+    public static IReadOnlyList<DiscoveryHit> ParseDiscoveryHits(JsonElement root)
     {
         if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
-            return Array.Empty<(long Id, int AssetType)>();
+            return Array.Empty<DiscoveryHit>();
 
-        var result = new List<(long Id, int AssetType)>();
+        var result = new List<DiscoveryHit>();
         foreach (var row in data.EnumerateArray())
         {
             if (!TryGetInt64(row, "id", out var id) || id <= 0) continue;
@@ -910,7 +916,18 @@ public static class RobloxUgcCatalogDiscoveryParser
 
             var assetType = TryGetInt32(row, "assetType", out var parsedAssetType) ? parsedAssetType : 0;
             if (assetType > 0 && !IsSupportedUgcAssetType(assetType)) continue;
-            result.Add((id, assetType));
+            var hint = 0;
+            if (TryGetInt64(row, "unitsAvailableForConsumption", out var left))
+            {
+                if (left == 0)
+                    hint = -1;
+                else if (left > 0 && TryGetInt64(row, "totalQuantity", out var total) && total >= left &&
+                         TryGetInt32(row, "price", out var price) && price > 0 &&
+                         UgcCategoryPrimaryPricePolicy.October2026TypicalOriginalReference(
+                             assetType, UgcCategoryPrimaryPricePolicy.Standard) is { } ceiling && price <= ceiling)
+                    hint = left <= total / 2 ? 2 : 1;
+            }
+            result.Add(new(id, assetType, hint));
         }
         return result;
     }

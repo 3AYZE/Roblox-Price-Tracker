@@ -1057,13 +1057,14 @@ public sealed record UgcHunterItem(
     public int ResalePriceEvidenceDays { get; init; }
     public bool IsExcludedPriceDistortion => PriceIntegrityClassification == UgcPriceIntegrityPolicy.Excluded;
     public DateTimeOffset? CreatedAtUtc { get; init; }
-    public bool MeetsScannerStockAndAge => UgcActiveStockPolicy.HasMinimumSellThrough(
-        PrimaryMarketVerified, UnitsAvailable, TotalSupply) &&
+    public bool HasScannerBuyingPrice => UgcCategoryBuyingPricePolicy.IsLiveScannerListing(
+        BuyingPriceClassification, Price, BuyingPriceCeiling, IsExcludedPriceDistortion,
+        EarlierLowerVerifiedOriginalPrice, AssetType, MaterialClass);
+    public bool CanShowStockAndAge(bool includeEarlier) => UgcActiveStockPolicy.CanShowInStock(
+        PrimaryMarketVerified, UnitsAvailable, TotalSupply, includeEarlier) &&
         UgcActiveStockPolicy.IsWithinScannerAge(CreatedAtUtc, DateTimeOffset.UtcNow);
-    public bool MeetsScannerPriceAndStock => MeetsScannerStockAndAge &&
-        UgcCategoryBuyingPricePolicy.IsLiveScannerListing(BuyingPriceClassification, Price,
-            BuyingPriceCeiling, IsExcludedPriceDistortion, EarlierLowerVerifiedOriginalPrice,
-            AssetType, MaterialClass);
+    public bool MeetsScannerStockAndAge => CanShowStockAndAge(includeEarlier: false);
+    public bool MeetsScannerPriceAndStock => MeetsScannerStockAndAge && HasScannerBuyingPrice;
     public bool IsLiveScannerEligible => MeetsScannerPriceAndStock &&
         UgcActiveStockPolicy.IsActiveSnapshot(PrimaryMarketVerified, UnitsAvailable, Price,
             ObservedAtUtc, DateTimeOffset.UtcNow);

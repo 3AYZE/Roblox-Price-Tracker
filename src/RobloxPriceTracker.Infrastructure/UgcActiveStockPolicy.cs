@@ -84,6 +84,13 @@ public static class UgcActiveStockPolicy
     public static bool HasMinimumSellThrough(bool verified, long? remaining, long? total) =>
         verified && total is > 0 && remaining is > 0 && remaining <= total.Value / 2;
 
+    // The optional broader view still needs a verified, positive stock count
+    // and a valid original edition total. It only relaxes sell-through.
+    public static bool CanShowInStock(bool verified, long? remaining, long? total, bool includeEarlier) =>
+        includeEarlier
+            ? verified && total is > 0 && remaining is > 0 && remaining <= total
+            : HasMinimumSellThrough(verified, remaining, total);
+
     // Age is not a ranking factor within the first year. Unknown or invalid
     // creation dates cannot establish that an asset is too old.
     public static bool IsWithinScannerAge(DateTimeOffset? createdAtUtc, DateTimeOffset nowUtc) =>

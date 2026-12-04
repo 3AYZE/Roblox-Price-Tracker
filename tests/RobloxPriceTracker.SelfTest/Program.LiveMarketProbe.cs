@@ -34,7 +34,7 @@ internal static partial class Program
                         var now = DateTimeOffset.UtcNow;
                         var fresh = result.Items.Count(x => UgcActiveStockPolicy.IsActiveSnapshot(
                             x.PrimaryMarketVerified, x.UnitsAvailable, x.Price, x.VerifiedAtUtc, now));
-                        var affordable = result.Items.Count(x =>
+                        bool AffordableInStock(RobloxUgcCatalogCandidate x)
                         {
                             var material = UgcCategoryPrimaryPricePolicy.MaterialClass(x.IsEmissive, x.IsPbr);
                             var current = new UgcPriceIntegrityPolicy.PrimaryPriceObservation(
@@ -43,16 +43,19 @@ internal static partial class Program
                             var price = UgcCategoryBuyingPricePolicy.Evaluate(current, material, []);
                             return UgcActiveStockPolicy.IsActiveSnapshot(x.PrimaryMarketVerified,
                                 x.UnitsAvailable, x.Price, x.VerifiedAtUtc, now) &&
-                                UgcActiveStockPolicy.HasMinimumSellThrough(x.PrimaryMarketVerified, x.UnitsAvailable, x.TotalQuantity) &&
+                                UgcActiveStockPolicy.CanShowInStock(x.PrimaryMarketVerified, x.UnitsAvailable, x.TotalQuantity, includeEarlier: true) &&
                                 UgcActiveStockPolicy.IsWithinScannerAge(x.CreatedAtUtc, now) &&
                                 UgcCategoryBuyingPricePolicy.IsLiveScannerListing(price.Classification,
                                     x.Price, price.CeilingRobux, false, price.EarlierVerifiedPrice, x.AssetType, material);
-                        });
+                        }
+                        var affordableAll = result.Items.Count(AffordableInStock);
+                        var affordable = result.Items.Count(x => AffordableInStock(x) &&
+                            UgcActiveStockPolicy.HasMinimumSellThrough(x.PrimaryMarketVerified, x.UnitsAvailable, x.TotalQuantity));
                         var valid = result.Items.All(x => x.PrimaryMarketVerified && x.Price > 0 &&
                             x.UnitsAvailable is > 0 && x.VerifiedAtUtc.HasValue &&
                             (x.TotalQuantity is null || x.UnitsAvailable <= x.TotalQuantity)) &&
                             result.Items.Select(x => x.AssetId).Distinct().Count() == result.Items.Count;
-                        Console.WriteLine($"LIVE UGC discovered={result.DiscoveredCount} hydrated={result.HydratedCount} verified={result.Items.Count} fresh={fresh} affordableHalfSold={affordable} partial={result.IsPartial} invariants={valid}");
+                        Console.WriteLine($"LIVE UGC discovered={result.DiscoveredCount} hydrated={result.HydratedCount} verified={result.Items.Count} fresh={fresh} affordableHalfSold={affordable} affordableIncludingEarlier={affordableAll} partial={result.IsPartial} invariants={valid}");
                         if (!valid) failures++;
                         else if (fresh > 0) verifiedSources++;
                         else Console.WriteLine("LIVE UGC INCONCLUSIVE: no fresh original-stock rows");

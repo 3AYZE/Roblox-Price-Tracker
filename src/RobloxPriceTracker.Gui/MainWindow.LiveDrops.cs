@@ -82,6 +82,7 @@ public partial class MainWindow
     private ComboBox? _liveDropSort;
     private ComboBox? _ugcMaximumPrice;
     private ComboBox? _ugcStockFilter;
+    private CheckBox? _ugcShowEarlier;
     private Image? _liveDropPreviewImage;
     private TextBlock? _liveDropPreviewPlaceholder;
     private ComboBox? _liveDropTypeFilter;
@@ -107,7 +108,7 @@ public partial class MainWindow
     private string _liveDropScope = "UGC";
     private bool _liveDropScopeInitialized;
     private bool _restoringLiveDropFilters;
-    private sealed record LiveDropFilters(string Search, int Category, int Sort, bool Opportunities);
+    private sealed record LiveDropFilters(string Search, int Category, int Sort, bool Opportunities, bool ShowEarlier);
     private readonly Dictionary<string, LiveDropFilters> _liveDropFilters = new();
     private string? _liveBundleScanError;
 
@@ -175,16 +176,21 @@ public partial class MainWindow
         if (_liveDropScopeInitialized)
             _liveDropFilters[_liveDropScope] = new LiveDropFilters(
                 _liveDropSearch?.Text ?? "", _liveDropTypeFilter?.SelectedIndex ?? 0,
-                _liveDropSort?.SelectedIndex ?? 0, _liveDropOnlyOpportunities?.IsChecked == true);
+                _liveDropSort?.SelectedIndex ?? 0, _liveDropOnlyOpportunities?.IsChecked == true, _ugcShowEarlier?.IsChecked == true);
         _liveDropScopeInitialized = true;
         _restoringLiveDropFilters = true;
         _liveDropScope = scope;
         var saved = _liveDropFilters.TryGetValue(scope, out var previousFilters)
-            ? previousFilters : new LiveDropFilters("", 0, 0, false);
+            ? previousFilters : new LiveDropFilters("", 0, 0, false, false);
         if (_liveDropOnlyOpportunities is not null)
             _liveDropOnlyOpportunities.IsChecked = saved.Opportunities;
         if (_liveDropSort is not null)
             _liveDropSort.SelectedIndex = Math.Clamp(saved.Sort, 0, _liveDropSort.Items.Count - 1);
+        if (_ugcShowEarlier is not null)
+        {
+            _ugcShowEarlier.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
+            _ugcShowEarlier.IsChecked = saved.ShowEarlier;
+        }
         if (_ugcMaximumPrice is not null)
             _ugcMaximumPrice.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
         if (_ugcCheckLink is not null)
@@ -412,6 +418,20 @@ public partial class MainWindow
         _ugcStockFilter.SelectedIndex = 0;
         _ugcStockFilter.SelectionChanged += (_, _) => UpdateLiveDropVisibleRows();
         filterPanel.Children.Add(_ugcStockFilter);
+
+        _ugcShowEarlier = new CheckBox
+        {
+            Content = "Include under 50% sold",
+            IsChecked = false,
+            Foreground = TerminalText,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0),
+            ToolTip = "Show more affordable listings with verified creator stock. Price, age, and anti-repricing rules still apply."
+        };
+        _ugcShowEarlier.Checked += (_, _) => UpdateLiveDropVisibleRows();
+        _ugcShowEarlier.Unchecked += (_, _) => UpdateLiveDropVisibleRows();
+        filterPanel.Children.Add(_ugcShowEarlier);
+
 
 
 
@@ -777,7 +797,10 @@ public partial class MainWindow
             verifiedTime, DateTimeOffset.UtcNow);
     }
 
-    private bool FilterLiveDropRow(object value)
+    private bool FilterLiveDropRow(object value) =>
+        FilterLiveDropRowCore(value, _ugcShowEarlier?.IsChecked == true);
+
+    private bool FilterLiveDropRowCore(object value, bool includeEarlier)
     {
         if (value is not LiveDropRow row ||
             !LiveDropScopePolicy.Accepts(_liveDropScope, row.Kind) ||
@@ -829,7 +852,7 @@ public partial class MainWindow
             row.OriginalUnitsLeft > maximumLeft) return false;
         // No search, sort or maximum-price setting may bypass buying protection.
         // Unpriced animation bundles remain in their dedicated research filter.
-        if (row.Ugc is { } ugc && (!row.IsAffordableListing || !ugc.MeetsScannerStockAndAge))
+        if (row.Ugc is { } ugc && (!row.IsAffordableListing || !ugc.CanShowStockAndAge(includeEarlier)))
             return false;
         if (row.IsBundle && filter != "Animation Packs") return false;
 
@@ -949,6 +972,18 @@ public partial class MainWindow
             var cached = shown.Count(x => x.IsLastSeen);
             _liveDropCount.Text = LiveDropScopePolicy.ListCountText(visible, available, cached);
             _liveDropCount.ToolTip = "Matches include rows below the fold. Filtered items are excluded, not hidden by scrolling.";
+            // Show the likely recoverable result count without changing the
+            // user's rules. Apply the current search, category and price too.
+            if (_liveDropScope == "UGC" && !packs && _ugcShowEarlier?.IsChecked != true)
+            {
+                var earlier = _liveDropRows.Count(x => x.Ugc is { } item &&
+                    !item.MeetsScannerStockAndAge && FilterLiveDropRowCore(x, includeEarlier: true));
+                if (earlier > 0)
+                {
+                    _liveDropCount.Text += $" · {earlier:N0} under 50% sold";
+                    _liveDropCount.ToolTip = "Use Filters → Include under 50% sold to see these affordable listings.";
+                }
+            }
             if (_liveDropScope == "UGC" && visible == 0 && _lastRequestedUgcAsset > 0 &&
                 string.Equals(_liveDropSearch?.Text.Trim(), _lastRequestedUgcAsset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
             {
@@ -984,6 +1019,7 @@ public partial class MainWindow
             _liveDropInspectorEvidence.Text = row is null ? ""
                 : row.IsLastSeen ? "Last seen. Current price and stock are not verified."
                 : row.IsBundle ? "Research-only bundle. Cannot be tracked."
+                : row.Ugc is { MeetsScannerStockAndAge: false } ? "Original stock verified · Under 50% sold."
                 : row.PrimaryVerified ? "Original stock verified." : "";
         if (_liveDropOpenButton is not null) _liveDropOpenButton.IsEnabled = row is not null;
         if (_liveDropTrackButton is not null)
