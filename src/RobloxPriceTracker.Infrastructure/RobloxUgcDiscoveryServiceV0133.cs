@@ -271,17 +271,19 @@ public sealed class RobloxUgcDiscoveryService
         try
         {
             await LoadCheckpointAsync(cancellationToken).ConfigureAwait(false);
+            // Failed work must survive the next pass in the same process,
+            // not only a restart. Preserve original enqueue times.
+            if (_progressPath is not null && _inFlight.Length > 0)
+                _discoveryBacklog.Restore(_inFlight, _clock.GetUtcNow());
             var result = await DiscoverCoreAsync(cancellationToken, priorityAssetIds, recheckAssetIds).ConfigureAwait(false);
             if (_inFlight.Length > 0)
             {
                 // If discovery or hydrate threw before reaching here, keep
                 // the saved in-flight batch available for a restart.
-                if (!result.IsPartial) _inFlight = [];
-                else
-                {
-                    var completed = result.Items.Select(x => x.AssetId).Concat(result.InvalidatedAssetIds).ToHashSet();
-                    _inFlight = _inFlight.Where(x => !completed.Contains(x.Id)).ToArray();
-                }
+                var completed = result.Items.Select(x => x.AssetId).Concat(result.InvalidatedAssetIds).ToHashSet();
+                if (!result.IsPartial) completed.UnionWith(_inFlight.Select(x => x.Id));
+                _discoveryBacklog.Remove(completed);
+                _inFlight = _inFlight.Where(x => !completed.Contains(x.Id)).ToArray();
                 await SaveCheckpointAsync(cancellationToken).ConfigureAwait(false);
             }
             return result;
@@ -304,6 +306,10 @@ public sealed class RobloxUgcDiscoveryService
         if (disk is { Schema: 1 } && disk.SavedAt <= now && now - disk.SavedAt <= UgcSavedIndexPolicy.MaximumAge)
         {
             _categoryRotation = Math.Clamp(disk.Rotation, 0, 1_000_000_000);
+            var knownCategories = Enumerable.Range(0, UgcDiscoverySelectionPolicy.CategoryPairCount)
+                .SelectMany(i => UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(i)).ToHashSet();
+            foreach (var pair in (disk.CategoryVisits ?? new()).Where(x => knownCategories.Contains(x.Key)))
+                _categoryVisits[pair.Key] = Math.Clamp(pair.Value, 0, 1_000_000_000);
             foreach (var row in (disk.Cursors ?? []).Take(64))
             {
                 if (string.IsNullOrWhiteSpace(row.Name) || row.Name.Length > 90 || row.StartedAt > now ||
@@ -328,7 +334,7 @@ public sealed class RobloxUgcDiscoveryService
     }
 
     private static DateTimeOffset RestoreDeadline(DateTimeOffset deadline, DateTimeOffset now) =>
-        deadline > now && deadline - now <= TimeSpan.FromHours(1) ? deadline : default;
+        deadline > now ? deadline : default;
 
     private async Task SaveCheckpointAsync(CancellationToken cancellationToken)
     {
@@ -339,7 +345,8 @@ public sealed class RobloxUgcDiscoveryService
                 _searchRetryAtUtc, _detailsRetryAtUtc,
                 _feedResumes.Select(x => new UgcFeedCheckpoint(x.Key, x.Value.Endpoint.AbsoluteUri,
                     x.Value.Cursor, x.Value.PageIndex, x.Value.StartedAt, x.Value.RefreshHead)).ToArray(),
-                _discoveryBacklog.Snapshot(), _inFlight, _recentSelectionOrder.ToArray());
+                _discoveryBacklog.Snapshot(), _inFlight, _recentSelectionOrder.ToArray())
+                { CategoryVisits = new Dictionary<string, int>(_categoryVisits) };
             await SafeJsonStore.SaveWithBackupAsync(_progressPath, checkpoint, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -351,7 +358,8 @@ public sealed class RobloxUgcDiscoveryService
         IReadOnlyList<long>? priorityAssetIds, IReadOnlyList<long>? recheckAssetIds)
     {
         var priority = (priorityAssetIds ?? []).Where(id => id > 0).Distinct().Take(8).ToArray();
-        var rechecks = (recheckAssetIds ?? []).Where(id => id > 0).Distinct().Take(8).ToArray();
+        var rechecks = (recheckAssetIds ?? []).Where(id => id > 0).Distinct()
+            .Take(UgcSavedIndexPolicy.MaximumRechecksPerScan).ToArray();
         var checks = priority.ToDictionary(id => id, _ => new UgcDirectCheck(false, "Creator stock could not be verified."));
         void Report(long id, string message)
         {
@@ -375,7 +383,8 @@ public sealed class RobloxUgcDiscoveryService
         }
         var automatic = discovery.Ids.ToHashSet();
         var reserved = _expandDiscovery && Volatile.Read(ref _categorySlots) > 2 && !discovery.FromCache
-            ? ReserveOfferRechecks(automatic, priority.Concat(rechecks).ToArray()) : [];
+            ? ReserveOfferRechecks(automatic, priority.Concat(rechecks).ToArray(),
+                Math.Min(8, UgcSavedIndexPolicy.MaximumRechecksPerScan - rechecks.Length)) : [];
         foreach (var id in priority)
             checks[id] = checks[id] with { InAutomaticSelection = automatic.Contains(id) || rechecks.Contains(id) || reserved.Contains(id) };
         if (rechecks.Length > 0)
@@ -391,6 +400,22 @@ public sealed class RobloxUgcDiscoveryService
             _logger.Info("UGC Hunter discovery returned no UGC Collectible asset IDs.");
             return new RobloxUgcDiscoveryResult(Array.Empty<RobloxUgcCatalogCandidate>(), 0, 0)
             { IsPartial = discovery.IsPartial };
+        }
+
+        if (_progressPath is not null)
+        {
+            // The final hydration list includes manual/index IDs and can
+            // displace automatic IDs. Save the actual batch, and requeue
+            // displaced automatic IDs before touching the network.
+            var now = _clock.GetUtcNow();
+            var remembered = _inFlight.Concat(_discoveryBacklog.Snapshot())
+                .GroupBy(x => x.Id).ToDictionary(x => x.Key, x => x.OrderBy(r => r.QueuedAt).First());
+            var selected = discovery.Ids.ToHashSet();
+            _discoveryBacklog.Restore(_inFlight.Where(x => !selected.Contains(x.Id)), now);
+            _inFlight = discovery.Ids.Select(id => remembered.TryGetValue(id, out var row)
+                ? row : new UgcPendingCandidate(id, 0, 0, now)).ToArray();
+            _discoveryBacklog.Remove(selected);
+            await SaveCheckpointAsync(cancellationToken).ConfigureAwait(false);
         }
 
         var catalogCandidates = new List<RobloxUgcCatalogCandidate>(discovery.Ids.Length);
@@ -539,7 +564,7 @@ public sealed class RobloxUgcDiscoveryService
         { IsPartial = isPartial, InvalidatedAssetIds = invalidatedAssetIds.ToArray(), DirectChecks = checks };
     }
 
-    private long[] ReserveOfferRechecks(IReadOnlySet<long> automatic, IReadOnlyList<long> priority)
+    private long[] ReserveOfferRechecks(IReadOnlySet<long> automatic, IReadOnlyList<long> priority, int budget)
     {
         var now = _clock.GetUtcNow();
         lock (_recheckGate)
@@ -547,7 +572,7 @@ public sealed class RobloxUgcDiscoveryService
             var ids = _recentOffers.Where(x => now - x.Value.Attempted >= TimeSpan.FromMinutes(3) &&
                     now - x.Value.Checked < TimeSpan.FromHours(2) &&
                     !automatic.Contains(x.Key) && !priority.Contains(x.Key))
-                .OrderBy(x => x.Value.Attempted).Select(x => x.Key).Take(8).ToArray();
+                .OrderBy(x => x.Value.Attempted).Select(x => x.Key).Take(budget).ToArray();
             foreach (var id in ids)
                 _recentOffers[id] = (_recentOffers[id].Checked, now);
             return ids;
@@ -852,8 +877,12 @@ public sealed class RobloxUgcDiscoveryService
                     _recentSelections.Remove(_recentSelectionOrder.Dequeue());
             }
         if (_progressPath is not null)
-            _inFlight = selected.Select(id => new UgcPendingCandidate(id, assetTypes.GetValueOrDefault(id),
-                signals.TryGetValue(id, out var signal) ? Math.Max(0, signal.OfferHint) : 0, _clock.GetUtcNow())).ToArray();
+        {
+            var old = _inFlight.GroupBy(x => x.Id).ToDictionary(x => x.Key, x => x.First());
+            _inFlight = selected.Select(id => old.TryGetValue(id, out var prior) ? prior :
+                new UgcPendingCandidate(id, assetTypes.GetValueOrDefault(id),
+                    signals.TryGetValue(id, out var signal) ? Math.Max(0, signal.OfferHint) : 0, _clock.GetUtcNow())).ToArray();
+        }
         return new DiscoveryIdSet(selected, feedsUsed, pagesUsed, FromCache: false,
             IsPartial: firstFailure is not null || discoveryRateLimited);
     }

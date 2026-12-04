@@ -8,8 +8,7 @@ namespace RobloxPriceTracker.Gui;
 public sealed class UgcHunterServiceFacade : IDisposable
 {
     private static readonly TimeSpan MinimumLiveRefreshInterval = TimeSpan.FromSeconds(45);
-    private const int IndexedRechecksPerScan = 8;
-    private readonly Dictionary<long, DateTimeOffset> _indexRecheckAttempts = new();
+     private readonly Dictionary<long, DateTimeOffset> _indexRecheckAttempts = new();
 
     private static readonly JsonSerializerOptions SnapshotJsonOptions = new()
     {
@@ -127,11 +126,10 @@ public sealed class UgcHunterServiceFacade : IDisposable
             var ids = rows.Select(x => x.AssetId).ToHashSet();
             foreach (var id in _indexRecheckAttempts.Keys.Where(id => !ids.Contains(id)).ToArray())
                 _indexRecheckAttempts.Remove(id);
-            rechecks = rows.Where(x => x.AssetType != 61 && (now - x.ObservedAtUtc >= TimeSpan.FromMinutes(3) || x.IsSavedOnly))
-                .Where(x => now - _indexRecheckAttempts.GetValueOrDefault(x.AssetId) >= TimeSpan.FromMinutes(3))
-                .OrderBy(x => _indexRecheckAttempts.GetValueOrDefault(x.AssetId))
-                .ThenByDescending(x => x.ObservedAtUtc)
-                .Select(x => x.AssetId).Take(IndexedRechecksPerScan).ToArray();
+            rechecks = UgcSavedIndexPolicy.SelectRechecks(
+                rows.Where(CanIndex).Select(x => new UgcSavedIndexPolicy.Recheck(
+                    x.AssetId, x.AssetType, x.UnitsAvailable, x.ObservedAtUtc,
+                    _indexRecheckAttempts.GetValueOrDefault(x.AssetId), x.IsSavedOnly)), now);
             foreach (var id in rechecks) _indexRecheckAttempts[id] = now;
         }
 
@@ -144,7 +142,11 @@ public sealed class UgcHunterServiceFacade : IDisposable
             var rows = UgcSavedIndexPolicy.Merge(_cachedSnapshot?.Items ?? [], snapshot.Items,
                 snapshot.InvalidatedAssetIds, x => x.AssetId, x => x.ObservedAtUtc,
                 CanIndex, DateTimeOffset.UtcNow);
-            index = snapshot with { Items = rows, IsIndexView = true, InvalidatedAssetIds = [] };
+            // The index drops rejected candidates; the direct-check inspector
+            // still needs their price and stock evidence to explain rejection.
+            index = snapshot with { Items = rows, IsIndexView = true, InvalidatedAssetIds = [],
+                DirectCheckCandidates = snapshot.Items.Where(x => snapshot.DirectChecks.ContainsKey(x.AssetId))
+                    .ToDictionary(x => x.AssetId) };
             if (snapshot.Items.Count == 0 && snapshot.InvalidatedAssetIds.Count == 0 &&
                 rows.SequenceEqual(_cachedSnapshot?.Items ?? []))
                 return index;

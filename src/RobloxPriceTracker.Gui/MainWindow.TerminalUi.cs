@@ -822,7 +822,8 @@ public partial class MainWindow : Window
             snapshot.DirectChecks.TryGetValue(_lastRequestedUgcAsset, out var check))
         {
             _lastUgcDirectCheck = check;
-            _lastUgcDirectCandidate = snapshot.Items.FirstOrDefault(x => x.AssetId == _lastRequestedUgcAsset);
+            _lastUgcDirectCandidate = snapshot.DirectCheckCandidates.GetValueOrDefault(_lastRequestedUgcAsset) ??
+                snapshot.Items.FirstOrDefault(x => x.AssetId == _lastRequestedUgcAsset);
         }
         var selectedAssetId = (_hunterGrid?.SelectedItem as UgcHunterItem)?.AssetId;
         // Missing images are not deletions. Preserve a previous thumbnail for

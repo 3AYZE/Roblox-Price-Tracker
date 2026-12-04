@@ -10,6 +10,7 @@ public sealed class UgcContinuousScanSchedule
     private int _consecutiveFailures;
     public bool IsRunning { get; private set; }
     public bool IsStopped { get; private set; }
+    public DateTimeOffset NextAttemptAtUtc => _nextAttemptAt;
 
     public bool TryBegin(DateTimeOffset now)
     {

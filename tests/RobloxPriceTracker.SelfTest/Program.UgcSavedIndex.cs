@@ -19,6 +19,26 @@ internal static partial class Program
             x => x.Verified, x => x.Eligible, now);
         AssertTrue(indexed.Select(x => x.Id).SequenceEqual(new long[] { 6, 1 }));
         AssertEqual(now.AddHours(-2), indexed[1].Verified);
+        AssertTrue(!UgcSavedIndexPolicy.IsRetained(now.AddHours(-25), now));
+        AssertTrue(!UgcSavedIndexPolicy.IsRetained(now.AddSeconds(1), now));
+        return Task.CompletedTask;
+    }
+
+    private static Task TestUgcAdaptiveRechecksAsync()
+    {
+        var now = new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
+        var rows = Enumerable.Range(1, 300).Select(i =>
+            new UgcSavedIndexPolicy.Recheck(i, 8, 301 - i, now.AddMinutes(-5),
+                i <= 12 ? default : now.AddMinutes(-5), false)).ToArray();
+        var selected = UgcSavedIndexPolicy.SelectRechecks(rows, now);
+        AssertEqual(24, selected.Length);
+        AssertEqual(24, selected.Distinct().Count());
+        AssertTrue(Enumerable.Range(1, 12).All(i => selected.Contains(i)));
+        AssertTrue(selected.Contains(300));
+        var next = UgcSavedIndexPolicy.SelectRechecks(rows.Select(x =>
+            selected.Contains(x.Id) ? x with { LastAttempt = now } : x), now.AddMinutes(1));
+        AssertTrue(!next.Intersect(selected).Any());
+        AssertTrue(UgcSavedIndexPolicy.SelectRechecks(rows.Take(4), now).Length == 4);
         return Task.CompletedTask;
     }
 
@@ -80,10 +100,18 @@ internal static partial class Program
             observed.Clear();
             requested.Clear();
             phase = 1;
+            // A failed hydration batch also survives another pass in the
+            // same running process, not just a restart.
+            var again = await first.DiscoverAsync();
+            AssertTrue(requested.SetEquals(new long[] { 70001, 70002, 70124, 70125 }));
+            AssertTrue(again.IsPartial && again.Items.Count == 0);
+            clock.Now = clock.Now.AddMinutes(3);
+            observed.Clear();
+            requested.Clear();
             // New service instance over the same checkpoint, not a warm process cache.
             var restarted = new RobloxUgcDiscoveryService(http, MissingUgcProbeLog(), clock: clock, progressPath: path);
             var next = await restarted.DiscoverAsync();
-            AssertTrue(observed.Any(x => x.Contains("Cursor=page-25")));
+            AssertTrue(observed.Any(x => x.Contains("Cursor=page-26")));
             AssertTrue(requested.SetEquals(new long[] { 70001, 70002, 70124, 70125 }));
             AssertTrue(next.IsPartial && next.Items.Count == 0);
         }

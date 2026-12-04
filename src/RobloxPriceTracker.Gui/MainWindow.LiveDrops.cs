@@ -759,7 +759,7 @@ public partial class MainWindow
             CatalogQuote = item.PrimaryMarketVerified ? "—" : $"{item.Price:N0} R$",
             PriceDisplay = UgcScannerPriceVisibilityPolicy.DisplayQuote(
                 item.PrimaryMarketVerified ? (int?)item.Price : null,
-                item.PrimaryMarketVerified ? null : (int?)item.Price),
+                item.PrimaryMarketVerified ? null : (int?)item.Price) + (lastSeen ? " last seen" : ""),
             QuotedPrice = item.Price, PrimaryVerified = item.PrimaryMarketVerified,
             ResaleAsk = !lastSeen && item.CurrentResaleFloor is > 0 ? item.CurrentResaleText : "Unavailable",
             Score = !lastSeen && item.PrimaryMarketVerified && item.Recommendation != "DATA REVIEW" &&
@@ -875,7 +875,8 @@ public partial class MainWindow
             row.OriginalUnitsLeft > maximumLeft) return false;
         // No search, sort or maximum-price setting may bypass buying protection.
         // Unpriced animation bundles remain in their dedicated research filter.
-        if (row.Ugc is { } ugc && (!row.IsAffordableListing || !ugc.CanShowStockAndAge(includeEarlier)))
+        if (row.Ugc is { } ugc && (!UgcSavedIndexPolicy.IsRetained(ugc.ObservedAtUtc, DateTimeOffset.UtcNow) ||
+            !row.IsAffordableListing || !ugc.CanShowStockAndAge(includeEarlier)))
             return false;
         if (row.IsBundle && filter != "Animation Packs") return false;
 
@@ -1001,7 +1002,8 @@ public partial class MainWindow
         if (_ugcCheckFeedback is not null)
         {
             _ugcCheckFeedback.Visibility = checkingLink ? Visibility.Visible : Visibility.Collapsed;
-            _ugcCheckFeedback.Text = checkingLink ? ExplainUgcDirectCheck(_liveDropView?.Cast<LiveDropRow>().Any() == true) : "";
+            _ugcCheckFeedback.Text = checkingLink ? ExplainUgcDirectCheck(_liveDropView?.Cast<LiveDropRow>().Any(x =>
+                x.Ugc is not null && x.Id == _lastRequestedUgcAsset) == true) : "";
         }
         if (_liveDropCount is not null)
         {
@@ -1037,9 +1039,15 @@ public partial class MainWindow
     private string ExplainUgcDirectCheck(bool visible)
     {
         if (_lastUgcDirectCheck is not { } check)
-            return "Direct check queued for the next scan.";
+            return _ugcScanSchedule.IsRunning ? "Direct check queued · scan in progress." :
+                _ugcScanSchedule.NextAttemptAtUtc > DateTimeOffset.UtcNow
+                    ? $"Direct check queued · next scan after {_ugcScanSchedule.NextAttemptAtUtc.ToLocalTime():h:mm:ss tt}."
+                    : "Direct check queued for the next scan.";
         if (_lastUgcDirectCandidate is not { } item)
             return check.Verification;
+        if (!UgcActiveStockPolicy.IsActiveSnapshot(item.PrimaryMarketVerified, item.UnitsAvailable,
+            item.Price, item.ObservedAtUtc, DateTimeOffset.UtcNow))
+            return "Last checked stock has expired. Current price and availability are unknown.";
         var rule = UgcDirectCheckExplanation.ScannerFilterReason(item.Price, item.BuyingPriceCeiling,
             item.EarlierLowerVerifiedOriginalPrice, item.HasScannerBuyingPrice, item.UnitsAvailable,
             item.TotalSupply, _ugcShowEarlier?.IsChecked == true, item.CreatedAtUtc, DateTimeOffset.UtcNow);

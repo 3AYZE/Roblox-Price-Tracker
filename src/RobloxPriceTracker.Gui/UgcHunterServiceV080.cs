@@ -982,6 +982,8 @@ public sealed record UgcHunterMarketSnapshot(
     public bool IsIndexView { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyDictionary<long, UgcDirectCheck> DirectChecks { get; init; } = new Dictionary<long, UgcDirectCheck>();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<long, UgcHunterItem> DirectCheckCandidates { get; init; } = new Dictionary<long, UgcHunterItem>();
     public bool IsPartial { get; init; }
     public IReadOnlyList<long> InvalidatedAssetIds { get; init; } = Array.Empty<long>();
 }
