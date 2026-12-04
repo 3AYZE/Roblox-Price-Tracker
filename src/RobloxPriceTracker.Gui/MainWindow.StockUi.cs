@@ -11,17 +11,6 @@ public partial class MainWindow : Window
     private void ConfigureStockUi()
     {
         ConfigureStockColumns(DashboardWatchlistList, compact: true);
-        ConfigureStockColumns(WatchlistGrid, compact: false);
-
-        if (!WatchlistSortCombo.Items.OfType<ComboBoxItem>().Any(x => Equals(x.Tag, "Change")))
-        {
-            WatchlistSortCombo.Items.Add(new ComboBoxItem { Content = "24H change", Tag = "Change" });
-        }
-        if (!WatchlistSortCombo.Items.OfType<ComboBoxItem>().Any(x => Equals(x.Tag, "ForecastConfidence")))
-        {
-            WatchlistSortCombo.Items.Add(new ComboBoxItem { Content = "Forecast confidence", Tag = "ForecastConfidence" });
-            WatchlistSortCombo.Items.Add(new ComboBoxItem { Content = "Forecast price", Tag = "ForecastPrice" });
-        }
 
         if (!ReportRangeCombo.Items.OfType<ComboBoxItem>().Any(x => Equals(x.Tag, "1H")))
         {
@@ -209,7 +198,10 @@ public partial class MainWindow : Window
         if (e.Key == Key.F5)
         {
             e.Handled = true;
-            await RunCheckAsync(true, CancellationToken.None);
+            if (_liveDropPage?.IsVisible == true)
+                await RefreshLiveDropsAsync(force: true);
+            else
+                await RunCheckAsync(true, CancellationToken.None);
             return;
         }
 
@@ -243,7 +235,7 @@ public partial class MainWindow : Window
             if (e.Key == Key.Enter)
             {
                 e.Handled = true;
-                await OpenSelectedItemDetailsAsync();
+                OpenRobloxButton_Click(this, new RoutedEventArgs());
             }
             else if (e.Key == Key.Delete)
             {

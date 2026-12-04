@@ -76,11 +76,10 @@ public partial class MainWindow : Window
         HistoryGrid.ItemsSource = _historyRows;
         DashboardActivityList.ItemsSource = _activityRows;
         DashboardWatchlistList.ItemsSource = _dashboardWatchRows;
-        ReportItemCombo.ItemsSource = _watchlistRows;
 
         LoadSettingsIntoControls();
         InitializeTrayIcon();
-        ShowPage("Dashboard");
+        ShowPage(TrackerWorkspacePolicy.HomePage);
         await _services.NotificationDispatcher.DispatchPendingAsync();
         await RefreshAllAsync(loadThumbnails: !_backgroundLaunch);
 
@@ -102,6 +101,9 @@ public partial class MainWindow : Window
         }
 
         InitializeUpdateChecks();
+        if (!_backgroundLaunch && IsVisible && WindowState != WindowState.Minimized &&
+            _liveDropPage?.IsVisible == true)
+            _ = RefreshLiveDropsAsync(force: false);
     }
 
     private void Window_Closing(object? sender, CancelEventArgs e)
@@ -143,6 +145,9 @@ public partial class MainWindow : Window
 
     private void ShowPage(string page)
     {
+        page = TrackerWorkspacePolicy.Normalize(page);
+        HideOfficialLimitedPages();
+        if (page == TrackerWorkspacePolicy.HomePage) SetLiveDropScope("UGC");
         DashboardPage.Visibility = page == "Dashboard" ? Visibility.Visible : Visibility.Collapsed;
         WatchlistPage.Visibility = page == "Watchlist" ? Visibility.Visible : Visibility.Collapsed;
         AlertsPage.Visibility = page == "Alerts" ? Visibility.Visible : Visibility.Collapsed;
@@ -224,36 +229,14 @@ public partial class MainWindow : Window
             resaleByAsset = new Dictionary<long, RobloxResaleMarketData>();
         }
 
+        var observedAt = DateTimeOffset.UtcNow;
         foreach (var row in _watchlistRows)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                var history = await _services.Repository.GetPriceHistoryAsync(row.ItemKey, 256, cancellationToken);
-                row.UpdateTrend(history);
-
-                resaleByAsset.TryGetValue(row.AssetId, out var resaleData);
-                var forecast = _services.ForecastEngine.Calculate(history, resaleData, row.TargetValue);
-                var observedAt = row.Snapshot.Market.LastSuccessAtUtc ?? DateTimeOffset.UtcNow;
-                await _services.ForecastHistoryStore.RecordAsync(
-                    row.ItemKey,
-                    row.Snapshot.Market.LastPollSequence,
-                    forecast,
-                    row.CurrentPriceValue,
-                    observedAt,
-                    cancellationToken);
-                var backtest = await _services.ForecastHistoryStore.GetStatsAsync(row.ItemKey, 50, cancellationToken);
-                row.UpdateForecast(forecast, backtest, resaleData);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _services.Logger.Error($"Could not calculate market analytics for {row.ItemKey}: {ex.Message}");
-            }
+            resaleByAsset.TryGetValue(row.AssetId, out var resaleData);
+            row.ResaleSummary = TrackedResaleSummary.From(resaleData, observedAt);
         }
+        UpdateWatchlistSelectionHint();
 
         ApplyWatchlistSort();
         _watchlistView?.Refresh();
@@ -266,9 +249,5 @@ public partial class MainWindow : Window
         var issues = _watchlistRows.Count(x => x.IsIssue);
         HealthItemsNeedingAttentionText.Text = issues == 0 ? "No item issues" : $"{issues:N0} item{(issues == 1 ? string.Empty : "s")} need attention";
 
-        if (ReportItemCombo.SelectedItem is null && _watchlistRows.Count > 0)
-        {
-            ReportItemCombo.SelectedIndex = 0;
-        }
     }
 }

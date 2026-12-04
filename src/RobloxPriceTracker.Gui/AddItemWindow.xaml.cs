@@ -8,21 +8,26 @@ public partial class AddItemWindow : Window
 {
     private readonly AppServices _services;
     private readonly bool _editing;
+    private readonly bool _resolveOnLoad;
     private MarketObservation? _resolvedObservation;
     private ItemKey? _resolvedKey;
 
-    public AddItemWindow(AppServices services, string? initialItem = null, long? initialTarget = null)
+    public ItemKey? SavedItemKey { get; private set; }
+
+    public AddItemWindow(AppServices services, string? initialItem = null, long? initialTarget = null,
+        bool editExisting = true)
     {
         _services = services;
-        _editing = !string.IsNullOrWhiteSpace(initialItem);
+        _resolveOnLoad = !string.IsNullOrWhiteSpace(initialItem);
+        _editing = _resolveOnLoad && editExisting;
         InitializeComponent();
+        if (_resolveOnLoad) ItemInputTextBox.Text = initialItem!;
 
         if (_editing)
         {
             DialogTitleText.Text = "Edit target price";
             DialogSubtitleText.Text = "Refresh the current marketplace state, then update the alert threshold.";
             SaveButton.Content = "SAVE TARGET";
-            ItemInputTextBox.Text = initialItem;
             ItemInputTextBox.IsReadOnly = true;
             VerifyButton.Content = "REFRESH";
         }
@@ -35,7 +40,7 @@ public partial class AddItemWindow : Window
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_editing)
+        if (_resolveOnLoad)
         {
             await ResolveItemAsync();
         }
@@ -187,6 +192,7 @@ public partial class AddItemWindow : Window
 
             await _services.NotificationDispatcher.DispatchPendingAsync();
             _services.Logger.Info($"GUI {(_editing ? "updated" : "added")} {key} with target {target:N0} R$.");
+            SavedItemKey = key;
             DialogResult = true;
         }
         catch (Exception ex)

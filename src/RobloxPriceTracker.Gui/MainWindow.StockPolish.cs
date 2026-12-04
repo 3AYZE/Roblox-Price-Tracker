@@ -48,44 +48,9 @@ public partial class MainWindow
         if (_stockPolishInitialized) return;
         _stockPolishInitialized = true;
 
-        AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(CaptureStockReturnContext), true);
-        PreviewKeyDown += StockPolish_PreviewKeyDown;
-
-        ReplaceDiscoverOverviewWithSignalBoard();
-        InsertAnalyzerSignalStrip();
-
-        _officialRows.CollectionChanged += (_, _) => UpdateStockSignalBoard();
-        _hunterRows.CollectionChanged += (_, _) => UpdateStockSignalBoard();
-
-        DashboardPage.IsVisibleChanged += async (_, _) =>
-        {
-            if (!DashboardPage.IsVisible) return;
-            UpdateStockSignalBoard();
-            await RefreshStockOverviewSourcesAsync();
-        };
-
-        if (_analyzerPage is not null)
-        {
-            _analyzerPage.IsVisibleChanged += (_, _) =>
-            {
-                if (!_analyzerPage.IsVisible) return;
-                UpdateStockAnalyzerBackButton();
-                UpdateStockAnalyzerSignal();
-            };
-        }
-
-        if (_analyzerStatus is not null)
-        {
-            var descriptor = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
-            descriptor?.AddValueChanged(_analyzerStatus, (_, _) => UpdateStockAnalyzerSignal());
-        }
-
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(UpdateStockVersionText));
-        UpdateStockSignalBoard();
-        UpdateStockAnalyzerSignal();
-
-        if (DashboardPage.IsVisible)
-            _ = RefreshStockOverviewSourcesAsync();
+        // The old overview and analyzer are not entered by the lean workspace.
+        // Keep version branding, but do not initialize their UI or discovery work.
+        UpdateStockVersionText();
     }
 
     private void CaptureStockReturnContext(object sender, MouseButtonEventArgs e)

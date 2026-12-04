@@ -10,13 +10,12 @@ Requires **Windows 10/11 (64-bit)** and the [.NET 9 Desktop Runtime](https://dot
 
 ## Features
 
-- **Discover:** Official Limiteds show resale prices, RAP, and sales. UGC Limiteds show only verified in-stock creator listings, with item images, original prices, and remaining original stock. Research-only animation packs appear only while original stock is verified.
-- **Tracker & Alerts:** Monitor prices and targets, open alerts directly in the Tracker, and receive optional notifications.
-- **Research:** Review item details, source evidence, trends and market analysis.
-- **Paper Portfolio:** Test potential UGC entries without spending Robux; items include thumbnails.
+- **UGC Limiteds:** Open directly to the creator-stock scanner. Compare verified prices and original units left; last-seen listings are labeled separately. Open a listing on Roblox or track its resale price.
+- **My Items:** Add an Official or UGC Limited by catalog link or asset ID. Monitor target prices and alerts, and see RAP and seven-day sales when verified.
+- **Settings:** Configure monitoring and updates, back up local data, or open previously saved simulations.
 - **Simple updates:** One Windows EXE with in-app update checks and SHA-256 verification.
 
-**Important:** Original creator inventory is separate from resale stock. UGC items with unknown, expired, sold-out or unverified original stock are excluded from the active scanner. Counts are recent API snapshots, not a purchase guarantee. The default 500 R$ UGC price cap is adjustable, not an official Roblox minimum or fair-value estimate. Animation packs remain research-only. Scores and forecasts are estimates, not guarantees.
+**Important:** Original creator inventory is separate from resale stock. UGC items with unknown, expired, sold-out or unverified original stock are excluded from live results. Previously verified listings may be marked Last seen after a refresh delay. Counts are recent API snapshots, not a purchase guarantee. The default 500 R$ UGC price cap is adjustable, not an official Roblox minimum or fair-value estimate. Animation packs remain research-only. Scores and forecasts are estimates, not guarantees.
 
 For detailed evidence rules and limitations, see [UGC pricing research](docs/PRIMARY_PRICE_CATEGORY_RESEARCH_2026-11-17.md) and [price-integrity methodology](docs/UGC_PRICE_INTEGRITY_RESEARCH_2026-11-17.md).
 

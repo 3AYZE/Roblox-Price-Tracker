@@ -91,10 +91,8 @@ public partial class MainWindow
     private TextBlock? _liveDropInspectorMeta;
     private TextBlock? _liveDropInspectorPrices;
     private TextBlock? _liveDropInspectorEvidence;
-    private TextBlock? _liveDropInspectorReason;
     private Button? _liveDropOpenButton;
-    private Button? _liveDropAnalyzeButton;
-    private Button? _liveDropPaperButton;
+    private Button? _liveDropTrackButton;
     private RobloxAnimationBundleResearchService? _liveBundleResearch;
     private DateTimeOffset? _liveBundleScanUtc;
     private DispatcherTimer? _liveDropTimer;
@@ -513,7 +511,6 @@ public partial class MainWindow
         _liveDropInspectorMeta = LiveDropDetail(details, 10);
         _liveDropInspectorPrices = LiveDropDetail(details, 11);
         _liveDropInspectorEvidence = LiveDropDetail(details, 10);
-        _liveDropInspectorReason = LiveDropDetail(details, 10);
 
         _liveDropOpenButton = new Button
         {
@@ -525,25 +522,20 @@ public partial class MainWindow
         _liveDropOpenButton.Click += (_, _) => OpenLiveDropOnRoblox();
         details.Children.Add(_liveDropOpenButton);
 
-        _liveDropAnalyzeButton = new Button
+        _liveDropTrackButton = new Button
         {
-            Content = "ANALYZE ASSET",
+            Content = "TRACK",
+            ToolTip = "Set a resale price alert in My Items.",
             Style = (Style)FindResource("SecondaryButtonStyle"),
             IsEnabled = false,
             Margin = new Thickness(0, 8, 0, 0)
         };
-        _liveDropAnalyzeButton.Click += async (_, _) => await AnalyzeLiveDropAsync();
-        details.Children.Add(_liveDropAnalyzeButton);
-
-        _liveDropPaperButton = new Button
+        _liveDropTrackButton.Click += async (_, _) =>
         {
-            Content = "PAPER ENTRY",
-            Style = (Style)FindResource("SecondaryButtonStyle"),
-            IsEnabled = false,
-            Margin = new Thickness(0, 8, 0, 0)
+            if (_liveDropGrid?.SelectedItem is LiveDropRow { IsBundle: false } row)
+                await TrackAssetAsync(row.Id.ToString(CultureInfo.InvariantCulture));
         };
-        _liveDropPaperButton.Click += async (_, _) => await PaperEnterLiveDropAsync();
-        details.Children.Add(_liveDropPaperButton);
+        details.Children.Add(_liveDropTrackButton);
 
         return root;
     }
@@ -936,23 +928,18 @@ public partial class MainWindow
         if (_liveDropInspectorPrices is not null)
             _liveDropInspectorPrices.Text = row is null ? ""
                 : row.Official is not null
-                    ? $"Lowest resale ask: {row.ResaleAsk}\nRAP: {row.Rap}\n7-day sales: {row.Sales7d}\nScore: {row.Score}\n{row.Status}"
-                    : $"Original price: {row.OriginalPrice}\nOriginal stock left: {row.StockLeft}\nResale seller ask: {row.ResaleAsk}\nMarket score: {row.Score}\n{row.Status}";
+                    ? $"Resale: {row.ResaleAsk}\nRAP: {row.Rap}\n7-day sales: {row.Sales7d}"
+                    : $"Creator price: {row.OriginalPrice}\nOriginal stock: {row.StockLeft}";
         if (_liveDropInspectorEvidence is not null)
-            _liveDropInspectorEvidence.Text = row is null ? "" : $"EVIDENCE\n{row.Evidence}";
-        if (_liveDropInspectorReason is not null)
-            _liveDropInspectorReason.Text = row is null ? "" : $"DETAILS\n{row.Explanation}";
+            _liveDropInspectorEvidence.Text = row is null ? ""
+                : row.IsLastSeen ? "Last seen. Current price and stock are not verified."
+                : row.IsBundle ? "Research-only bundle. Cannot be tracked."
+                : row.PrimaryVerified ? "Original stock verified." : "";
         if (_liveDropOpenButton is not null) _liveDropOpenButton.IsEnabled = row is not null;
-        if (_liveDropAnalyzeButton is not null)
+        if (_liveDropTrackButton is not null)
         {
-            _liveDropAnalyzeButton.Visibility = row?.IsBundle == true ? Visibility.Collapsed : Visibility.Visible;
-            _liveDropAnalyzeButton.IsEnabled = row is not null && !row.IsBundle;
-        }
-        if (_liveDropPaperButton is not null)
-        {
-            _liveDropPaperButton.Visibility = row?.Ugc is not null ? Visibility.Visible : Visibility.Collapsed;
-            _liveDropPaperButton.IsEnabled = row?.Ugc is { PrimaryMarketVerified: true } &&
-                row.IsOpportunity && IsLiveDropOriginalStockCurrent(row);
+            _liveDropTrackButton.Visibility = row?.IsBundle == true ? Visibility.Collapsed : Visibility.Visible;
+            _liveDropTrackButton.IsEnabled = row is { IsBundle: false };
         }
     }
 
@@ -961,51 +948,6 @@ public partial class MainWindow
         if (_liveDropGrid?.SelectedItem is not LiveDropRow row) return;
         try { Process.Start(new ProcessStartInfo(row.RobloxUrl) { UseShellExecute = true }); }
         catch (Exception ex) { _services.Logger.Info($"Unable to open {row.Identity}: {ex.Message}"); }
-    }
-
-    private async Task AnalyzeLiveDropAsync()
-    {
-        if (_liveDropGrid?.SelectedItem is not LiveDropRow { IsBundle: false } row ||
-            _analyzerInput is null) return;
-        _stockReturnPage = _liveDropScope == "Official" ? "OfficialDrops" : "UgcDrops";
-        _stockReturnCapturedAtUtc = DateTimeOffset.UtcNow;
-        _analyzerInput.Text = row.Id.ToString(CultureInfo.InvariantCulture);
-        await NavigateCleanAsync("Analyzer");
-        await AnalyzeCurrentInputAsync();
-    }
-
-    private async Task PaperEnterLiveDropAsync()
-    {
-        if (_liveDropGrid?.SelectedItem is not LiveDropRow row || !row.IsOpportunity ||
-            row.Ugc is not { PrimaryMarketVerified: true } item ||
-            (item.IsExcludedPriceDistortion || !item.IsGoodBuyingPrice) || item.Recommendation == "DATA REVIEW" ||
-            !IsLiveDropOriginalStockCurrent(row) ||
-            string.IsNullOrWhiteSpace(item.CollectibleItemId)) return;
-        try
-        {
-            // Recheck with a fresh Marketplace service instance, bypassing any
-            // discovery cache. A paper entry must use the verified same price.
-            var verification = new RobloxMarketplaceItemService(_services.HttpClient, _services.Logger);
-            var current = await verification.GetManyAsync(new[] { item.CollectibleItemId });
-            if (!current.TryGetValue(item.CollectibleItemId, out var market) ||
-                !UgcActiveStockPolicy.IsMarketplaceVerified(
-                    item.AssetId, item.CollectibleItemId, market) || market.Price != item.Price)
-            {
-                ShowBanner("Stock or price changed",
-                    "Original stock could not be confirmed at the displayed price. Refresh before making a paper entry.");
-                await RefreshLiveDropsAsync(force: true);
-                return;
-            }
-
-            await _services.PaperPortfolioStore.AddAsync(item, 1);
-            ShowBanner("Paper entry recorded", $"1 × {item.Name} at {item.Price:N0} R$. No Robux spent.");
-            await RefreshPaperPortfolioAsync();
-        }
-        catch (Exception ex)
-        {
-            _services.Logger.Info($"Paper entry stock recheck failed: {ex.Message}");
-            ShowBanner("Stock not verified", "No paper entry was made because current original stock could not be confirmed.");
-        }
     }
 
     private async Task OpenLiveDropTypeAsync(string filter)
