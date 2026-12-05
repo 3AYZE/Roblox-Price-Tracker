@@ -19,7 +19,57 @@ internal static partial class Program
             x => x.Verified, x => x.Eligible, now);
         AssertTrue(indexed.Select(x => x.Id).SequenceEqual(new long[] { 6, 1 }));
         AssertEqual(now.AddHours(-2), indexed[1].Verified);
+        AssertTrue(!UgcSavedIndexPolicy.IsRetained(now.AddHours(-25), now));
+        AssertTrue(!UgcSavedIndexPolicy.IsRetained(now.AddSeconds(1), now));
         return Task.CompletedTask;
+    }
+
+    private static Task TestUgcAdaptiveRechecksAsync()
+    {
+        var now = new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
+        var rows = Enumerable.Range(1, 300).Select(i =>
+            new UgcSavedIndexPolicy.Recheck(i, 8, 301 - i, now.AddMinutes(-5),
+                i <= 12 ? default : now.AddMinutes(-5), false)).ToArray();
+        var selected = UgcSavedIndexPolicy.SelectRechecks(rows, now);
+        AssertEqual(40, selected.Length);
+        AssertEqual(40, selected.Distinct().Count());
+        AssertTrue(Enumerable.Range(1, 12).All(i => selected.Contains(i)));
+        AssertTrue(selected.Contains(300));
+        var next = UgcSavedIndexPolicy.SelectRechecks(rows.Select(x =>
+            selected.Contains(x.Id) ? x with { LastAttempt = now } : x), now.AddMinutes(1));
+        AssertTrue(!next.Intersect(selected).Any());
+        AssertTrue(UgcSavedIndexPolicy.SelectRechecks(rows.Take(4), now).Length == 4);
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestUgcSavedStockDirectRecheckAsync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var requests = 0;
+        var saved = Enumerable.Range(1, 4).Select(i => new RobloxUgcCatalogCandidate(
+            980000 + i, "Fixture", "Creator", 123, 8, "Hat", 95, 90, 10, 100, 0,
+            $"fixture-{i}", PrimaryMarketVerified: true) { VerifiedAtUtc = now.AddHours(-1) }).ToArray();
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            AssertEqual("apis.roblox.com", request.RequestUri!.Host);
+            requests++;
+            return Task.FromResult(JsonResponse(new[] {
+                new { collectibleItemId = "fixture-1", itemTargetId = 980001L, price = 95, assetStock = 100, unitsAvailableForConsumption = 0, saleLocationType = "ShopAndAllExperiences" },
+                new { collectibleItemId = "fixture-2", itemTargetId = 980002L, price = 109, assetStock = 100, unitsAvailableForConsumption = 3, saleLocationType = "ShopAndAllExperiences" },
+                new { collectibleItemId = "fixture-3", itemTargetId = 980003L, price = 95, assetStock = 100, unitsAvailableForConsumption = 2, saleLocationType = "ShopAndAllExperiences" },
+                new { collectibleItemId = "fixture-4", itemTargetId = 999999L, price = 95, assetStock = 100, unitsAvailableForConsumption = 0, saleLocationType = "ShopAndAllExperiences" }
+            }));
+        }));
+        var service = new RobloxUgcDiscoveryService(http, MissingUgcProbeLog());
+        var result = await service.RecheckSavedAsync(saved);
+        AssertEqual(1, requests);
+        AssertTrue(result.InvalidatedAssetIds.ToHashSet().SetEquals(new long[] { 980001, 980002 }));
+        AssertEqual(980003L, result.Items.Single().AssetId);
+        AssertEqual(2L, result.Items.Single().UnitsAvailable);
+        AssertTrue(result.Items.Single().VerifiedAtUtc > saved[2].VerifiedAtUtc);
+        AssertTrue(result.Items.Single().StockOnlyRecheck);
+        AssertTrue(result.IsPartial); // mismatched ID is not proof of sellout
+        return;
     }
 
     private static async Task TestUgcSearchCheckpointAcrossRestartAsync()
@@ -80,10 +130,18 @@ internal static partial class Program
             observed.Clear();
             requested.Clear();
             phase = 1;
+            // A failed hydration batch also survives another pass in the
+            // same running process, not just a restart.
+            var again = await first.DiscoverAsync();
+            AssertTrue(requested.SetEquals(new long[] { 70001, 70002, 70124, 70125 }));
+            AssertTrue(again.IsPartial && again.Items.Count == 0);
+            clock.Now = clock.Now.AddMinutes(3);
+            observed.Clear();
+            requested.Clear();
             // New service instance over the same checkpoint, not a warm process cache.
             var restarted = new RobloxUgcDiscoveryService(http, MissingUgcProbeLog(), clock: clock, progressPath: path);
             var next = await restarted.DiscoverAsync();
-            AssertTrue(observed.Any(x => x.Contains("Cursor=page-25")));
+            AssertTrue(observed.Any(x => x.Contains("Cursor=page-26")));
             AssertTrue(requested.SetEquals(new long[] { 70001, 70002, 70124, 70125 }));
             AssertTrue(next.IsPartial && next.Items.Count == 0);
         }

@@ -41,6 +41,8 @@ public sealed class UgcHunterService
     private readonly object _priorityGate = new();
     private long[] _priorityAssetIds = [];
 
+    public void SetCategorySearchSlots(int slots) => _discoveryService.SetCategorySearchSlots(slots);
+
     public void PrioritizeAsset(long assetId)
     {
         if (assetId <= 0) return;
@@ -98,21 +100,23 @@ public sealed class UgcHunterService
     }
 
     public Task<UgcHunterMarketSnapshot> RefreshAsync(CancellationToken cancellationToken = default,
-        IProgress<UgcHunterMarketSnapshot>? progress = null, IReadOnlyList<long>? recheckAssetIds = null) =>
+        IProgress<UgcHunterMarketSnapshot>? progress = null, IReadOnlyList<long>? recheckAssetIds = null,
+        IReadOnlyList<RobloxUgcCatalogCandidate>? savedStock = null) =>
         _scanDiagnostics is null
-            ? RefreshCoreAsync(cancellationToken, progress, recheckAssetIds)
+            ? RefreshCoreAsync(cancellationToken, progress, recheckAssetIds, savedStock)
             : _scanDiagnostics.MeasureAsync("ugc-full",
-                token => RefreshCoreAsync(token, progress, recheckAssetIds), cancellationToken);
+                token => RefreshCoreAsync(token, progress, recheckAssetIds, savedStock), cancellationToken);
 
     private async Task<UgcHunterMarketSnapshot> RefreshCoreAsync(CancellationToken cancellationToken,
-        IProgress<UgcHunterMarketSnapshot>? progress, IReadOnlyList<long>? recheckAssetIds)
+        IProgress<UgcHunterMarketSnapshot>? progress, IReadOnlyList<long>? recheckAssetIds,
+        IReadOnlyList<RobloxUgcCatalogCandidate>? savedStock)
     {
         await InitializeAsync(cancellationToken).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         var discovered = _scanDiagnostics is null
-            ? await FetchCandidatesAsync(now, cancellationToken, recheckAssetIds).ConfigureAwait(false)
+            ? await FetchCandidatesAsync(now, cancellationToken, recheckAssetIds, savedStock).ConfigureAwait(false)
             : await _scanDiagnostics.MeasureAsync("ugc-discovery-verify",
-                token => FetchCandidatesAsync(now, token, recheckAssetIds), cancellationToken).ConfigureAwait(false);
+                token => FetchCandidatesAsync(now, token, recheckAssetIds, savedStock), cancellationToken).ConfigureAwait(false);
         var raw = discovered.Items;
 
         var baseline = new List<UgcHunterItem>(raw.Count);
@@ -195,12 +199,13 @@ public sealed class UgcHunterService
             {
                 PriceIntegrityPolicyVersion = 7,
                 IsPartial = discovered.IsPartial,
-                InvalidatedAssetIds = discovered.InvalidatedAssetIds
+                InvalidatedAssetIds = discovered.InvalidatedAssetIds,
+                DirectChecks = discovered.DirectChecks
             });
         }
 
         // Existing bounded image and resale requests can proceed independently.
-        var thumbnailTask = LoadScanThumbnailsAsync(screened.Where(x => x.IsLiveScannerEligible)
+        var thumbnailTask = LoadScanThumbnailsAsync(screened.Where(x => x.IsLiveScannerEligible && !x.StockOnlyRecheck)
             .Select(x => x.AssetId), cancellationToken);
         var resaleTask = _scanDiagnostics is null
             ? EnrichResaleEvidenceAsync(baseline, screened, now, cancellationToken)
@@ -225,6 +230,7 @@ public sealed class UgcHunterService
             })
             .Select(x => ApplyPriceIntegrity(x, now))
             .Select(x => ApplyBuyingPrice(x, now))
+            .Select(x => x.StockOnlyRecheck ? x with { Recommendation = "DATA REVIEW" } : x)
             .OrderBy(x => x.IsGoodBuyingPrice && !x.IsExcludedPriceDistortion ? 0 : 1)
             .ThenByDescending(x => x.ResalePotentialScore)
             .ThenByDescending(x => x.EntryScore)
@@ -241,7 +247,8 @@ public sealed class UgcHunterService
         {
             PriceIntegrityPolicyVersion = 7,
             IsPartial = discovered.IsPartial,
-            InvalidatedAssetIds = discovered.InvalidatedAssetIds
+            InvalidatedAssetIds = discovered.InvalidatedAssetIds,
+            DirectChecks = discovered.DirectChecks
         };
     }
 
@@ -368,7 +375,7 @@ public sealed class UgcHunterService
         if (baseline.Count == 0) return baseline;
         // The exact same strict price, freshness, supply and age requirements
         // used by the live scanner also bound resale requests.
-        var selectionCandidates = screened.Where(x => x.IsLiveScannerEligible)
+        var selectionCandidates = screened.Where(x => x.IsLiveScannerEligible && !x.StockOnlyRecheck)
             .Select(item => new UgcResaleEnrichmentSelectionPolicy.Candidate(
                 item.AssetId, item.AssetType, item.PrimaryMarketVerified,
                 item.IsGoodBuyingPrice, item.UnitsAvailable, item.TotalSupply,
@@ -417,11 +424,13 @@ public sealed class UgcHunterService
         return baseline.Select(x => byId.TryGetValue(x.AssetId, out var replacement) ? replacement : x).ToArray();
     }
 
-    private async Task<(List<UgcRawCatalogItem> Items, bool IsPartial, IReadOnlyList<long> InvalidatedAssetIds)> FetchCandidatesAsync(DateTimeOffset observedAtUtc, CancellationToken cancellationToken, IReadOnlyList<long>? recheckAssetIds)
+    private async Task<(List<UgcRawCatalogItem> Items, bool IsPartial, IReadOnlyList<long> InvalidatedAssetIds, IReadOnlyDictionary<long, UgcDirectCheck> DirectChecks)> FetchCandidatesAsync(DateTimeOffset observedAtUtc, CancellationToken cancellationToken, IReadOnlyList<long>? recheckAssetIds, IReadOnlyList<RobloxUgcCatalogCandidate>? savedStock)
     {
         // Roblox search is discovery-only: current Collectible rows can contain placeholder
         // price/sales fields. Hydrate IDs through batch details before filtering/scoring.
-        var discovery = await _discoveryService.DiscoverAsync(cancellationToken, Volatile.Read(ref _priorityAssetIds), recheckAssetIds).ConfigureAwait(false);
+        var discovery = savedStock is { Count: > 0 }
+            ? await _discoveryService.RecheckSavedAsync(savedStock, cancellationToken).ConfigureAwait(false)
+            : await _discoveryService.DiscoverAsync(cancellationToken, Volatile.Read(ref _priorityAssetIds), recheckAssetIds).ConfigureAwait(false);
         var eligible = discovery.Items
             .Where(item => UgcHunterEntryPricePolicy.IsEligiblePrimaryPrice(item.Price))
             .ToArray();
@@ -448,7 +457,7 @@ public sealed class UgcHunterService
             item.PrimaryMarketVerified,
             item.IsEmissive,
             item.IsPbr,
-            item.CreatedAtUtc)).ToList(), discovery.IsPartial, discovery.InvalidatedAssetIds);
+            item.CreatedAtUtc, item.StockOnlyRecheck)).ToList(), discovery.IsPartial, discovery.InvalidatedAssetIds, discovery.DirectChecks);
     }
     private async Task<HttpResponseMessage> SendSearchRequestWithRetryAsync(string url, CancellationToken cancellationToken)
     {
@@ -755,7 +764,8 @@ public sealed class UgcHunterService
             AssetType = item.AssetType,
             IsEmissive = item.IsEmissive,
             IsPbr = item.IsPbr,
-            CreatedAtUtc = item.CreatedAtUtc
+            CreatedAtUtc = item.CreatedAtUtc,
+            StockOnlyRecheck = item.StockOnlyRecheck
         };
     }
 
@@ -948,7 +958,8 @@ public sealed class UgcHunterService
         bool PrimaryMarketVerified = false,
         bool? IsEmissive = null,
         bool? IsPbr = null,
-        DateTimeOffset? CreatedAtUtc = null);
+        DateTimeOffset? CreatedAtUtc = null,
+        bool StockOnlyRecheck = false);
 }
 
 public readonly record struct UgcHunterObservation(
@@ -976,6 +987,10 @@ public sealed record UgcHunterMarketSnapshot(
     public int PriceIntegrityPolicyVersion { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsIndexView { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<long, UgcDirectCheck> DirectChecks { get; init; } = new Dictionary<long, UgcDirectCheck>();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<long, UgcHunterItem> DirectCheckCandidates { get; init; } = new Dictionary<long, UgcHunterItem>();
     public bool IsPartial { get; init; }
     public IReadOnlyList<long> InvalidatedAssetIds { get; init; } = Array.Empty<long>();
 }
@@ -1073,7 +1088,8 @@ public sealed record UgcHunterItem(
     public bool IsLiveScannerEligible => !IsSavedOnly && MeetsScannerPriceAndStock &&
         UgcActiveStockPolicy.IsActiveSnapshot(PrimaryMarketVerified, UnitsAvailable, Price,
             ObservedAtUtc, DateTimeOffset.UtcNow);
-    public bool IsQualifiedOpportunity => IsLiveScannerEligible && UgcQualifiedOpportunityPolicy.Evaluate(
+    public bool StockOnlyRecheck { get; init; }
+    public bool IsQualifiedOpportunity => !StockOnlyRecheck && IsLiveScannerEligible && UgcQualifiedOpportunityPolicy.Evaluate(
         new UgcQualifiedOpportunityPolicy.Evidence(
             PrimaryMarketVerified, ObservedAtUtc, Price, UnitsAvailable, TotalSupply,
             ObservationCount, VelocityPerMinute, HasRecentResaleVolume,

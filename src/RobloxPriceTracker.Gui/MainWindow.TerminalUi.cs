@@ -818,6 +818,13 @@ public partial class MainWindow : Window
 
     private void ApplyHunterScanRows(UgcHunterMarketSnapshot snapshot)
     {
+        if (_lastRequestedUgcAsset > 0 && snapshot.ObservedAtUtc >= _lastUgcLinkRequestedAt &&
+            snapshot.DirectChecks.TryGetValue(_lastRequestedUgcAsset, out var check))
+        {
+            _lastUgcDirectCheck = check;
+            _lastUgcDirectCandidate = snapshot.DirectCheckCandidates.GetValueOrDefault(_lastRequestedUgcAsset) ??
+                snapshot.Items.FirstOrDefault(x => x.AssetId == _lastRequestedUgcAsset);
+        }
         var selectedAssetId = (_hunterGrid?.SelectedItem as UgcHunterItem)?.AssetId;
         // Missing images are not deletions. Preserve a previous thumbnail for
         // the same item while a new PNG request is pending or unavailable.
@@ -834,6 +841,7 @@ public partial class MainWindow : Window
         if (_hunterGrid is not null && selectedAssetId is { } id)
             _hunterGrid.SelectedItem = _hunterRows.FirstOrDefault(x => x.AssetId == id);
         UpdateHunterInspector();
+        UpdateLiveDropVisibleRows();
     }
 
     private async Task RefreshPaperPortfolioAsync()

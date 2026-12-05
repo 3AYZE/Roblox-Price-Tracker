@@ -88,11 +88,15 @@ public partial class MainWindow
     private ComboBox? _liveDropTypeFilter;
     private TextBox? _liveDropSearch;
     private Button? _ugcCheckLink;
+    private ComboBox? _ugcCategoryMultiplier;
+    private UgcDirectCheck? _lastUgcDirectCheck;
+    private UgcHunterItem? _lastUgcDirectCandidate;
     private long _lastRequestedUgcAsset;
     private DateTimeOffset _lastUgcLinkRequestedAt;
     private CheckBox? _liveDropOnlyOpportunities;
     private TextBlock? _liveDropStatus;
     private TextBlock? _liveDropCount;
+    private TextBlock? _ugcCheckFeedback;
     private TextBlock? _liveDropInspectorTitle;
     private TextBlock? _liveDropInspectorMeta;
     private TextBlock? _liveDropInspectorPrices;
@@ -195,6 +199,8 @@ public partial class MainWindow
             _ugcMaximumPrice.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
         if (_ugcCheckLink is not null)
             _ugcCheckLink.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
+        if (_ugcCategoryMultiplier is not null)
+            _ugcCategoryMultiplier.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
         if (_ugcStockFilter is not null)
             _ugcStockFilter.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
 
@@ -290,6 +296,7 @@ public partial class MainWindow
             Margin = new Thickness(17, 13, 17, 16),
             Background = Brushes.Transparent
         };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -432,6 +439,28 @@ public partial class MainWindow
         _ugcShowEarlier.Unchecked += (_, _) => UpdateLiveDropVisibleRows();
         filterPanel.Children.Add(_ugcShowEarlier);
 
+        _ugcCategoryMultiplier = new ComboBox
+        {
+            Width = 166, Height = 30, Margin = new Thickness(8, 0, 0, 0),
+            ToolTip = "Spend more of the same six search pages on individual categories. Does not raise the search or verification budget or change the buying rules."
+        };
+        System.Windows.Automation.AutomationProperties.SetName(_ugcCategoryMultiplier, "Category search multiplier");
+        foreach (var option in new[] { "Category search ×1", "Category search ×1.5", "Category search ×2" })
+            _ugcCategoryMultiplier.Items.Add(option);
+        var categorySlots = UgcDiscoverySelectionPolicy.CategorySlots(_services.Settings.UgcCategorySearchSlots);
+        _services.UgcHunterService.SetCategorySearchSlots(categorySlots);
+        _ugcCategoryMultiplier.SelectedIndex = categorySlots - 2;
+        _ugcCategoryMultiplier.SelectionChanged += async (_, _) =>
+        {
+            if (_ugcCategoryMultiplier.SelectedIndex is < 0 or > 2) return;
+            var slots = 2 + _ugcCategoryMultiplier.SelectedIndex;
+            _services.Settings.UgcCategorySearchSlots = slots;
+            _services.UgcHunterService.SetCategorySearchSlots(slots);
+            try { await _services.SettingsStore.SaveAsync(_services.Settings); }
+            catch (Exception ex) { _services.Logger.Error($"Unable to save UGC category search choice: {ex.Message}"); }
+        };
+        filterPanel.Children.Add(_ugcCategoryMultiplier);
+
 
 
 
@@ -463,16 +492,25 @@ public partial class MainWindow
             Text = "0 items",
             Foreground = TerminalMuted,
             FontSize = 10,
+            TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(12, 0, 0, 0)
         };
         toolbar.Children.Add(_liveDropCount);
 
+        _ugcCheckFeedback = new TextBlock
+        {
+            Foreground = TerminalText, FontSize = 11, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed
+        };
+        Grid.SetRow(_ugcCheckFeedback, 2);
+        root.Children.Add(_ugcCheckFeedback);
+
         var body = new Grid();
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(315) });
-        Grid.SetRow(body, 2);
+        Grid.SetRow(body, 3);
         root.Children.Add(body);
 
         var tableBorder = MakePanel();
@@ -721,7 +759,7 @@ public partial class MainWindow
             CatalogQuote = item.PrimaryMarketVerified ? "—" : $"{item.Price:N0} R$",
             PriceDisplay = UgcScannerPriceVisibilityPolicy.DisplayQuote(
                 item.PrimaryMarketVerified ? (int?)item.Price : null,
-                item.PrimaryMarketVerified ? null : (int?)item.Price),
+                item.PrimaryMarketVerified ? null : (int?)item.Price) + (lastSeen ? " last seen" : ""),
             QuotedPrice = item.Price, PrimaryVerified = item.PrimaryMarketVerified,
             ResaleAsk = !lastSeen && item.CurrentResaleFloor is > 0 ? item.CurrentResaleText : "Unavailable",
             Score = !lastSeen && item.PrimaryMarketVerified && item.Recommendation != "DATA REVIEW" &&
@@ -734,7 +772,9 @@ public partial class MainWindow
                 : item.Recommendation,
             Evidence = lastSeen
                 ? $"Original stock last verified {item.ObservedAtUtc.ToLocalTime():g}. Current price and availability are unknown."
-                : item.PrimaryMarketVerified ? $"Purchasable original stock verified · {item.MaterialText}"
+                : item.PrimaryMarketVerified ? item.StockOnlyRecheck
+                    ? "Original stock rechecked · category metadata from previous scan"
+                    : $"Purchasable original stock verified · {item.MaterialText}"
                 : "Catalog price is only a quote; original stock not verified and no buy recommendation",
             Explanation = $"PRICE INTEGRITY {item.PriceIntegrityText}\n{item.PriceIntegrityExplanation}\n" +
                 $"{item.BuyingPriceText}\n{item.BuyingPriceExplanation}\n" +
@@ -829,31 +869,16 @@ public partial class MainWindow
             };
         }
 
-        var max = _ugcMaximumPrice?.SelectedIndex switch
-        {
-            0 => 500,
-            1 => 1000,
-            2 => 2500,
-            3 => 5000,
-            4 => (int?)null,
-            _ => UgcScannerPriceVisibilityPolicy.DefaultMaximumRobux
-        };
-        // Even the unbounded price mode NEVER includes unknown/sold-out stock.
         if (!UgcScannerPriceVisibilityPolicy.Include(
-            row.QuotedPrice, row.PrimaryVerified, max, verifiedOnly: true))
+            row.QuotedPrice, row.PrimaryVerified, UgcViewMaximumPrice(), verifiedOnly: true))
             return false;
-        var maximumLeft = _ugcStockFilter?.SelectedIndex switch
-        {
-            1 => 10L,
-            2 => 50L,
-            3 => 100L,
-            _ => long.MaxValue
-        };
+        var maximumLeft = UgcViewMaximumStock();
         if (row.OriginalUnitsLeft is not > 0 ||
             row.OriginalUnitsLeft > maximumLeft) return false;
         // No search, sort or maximum-price setting may bypass buying protection.
         // Unpriced animation bundles remain in their dedicated research filter.
-        if (row.Ugc is { } ugc && (!row.IsAffordableListing || !ugc.CanShowStockAndAge(includeEarlier)))
+        if (row.Ugc is { } ugc && (!UgcSavedIndexPolicy.IsRetained(ugc.ObservedAtUtc, DateTimeOffset.UtcNow) ||
+            !row.IsAffordableListing || !ugc.CanShowStockAndAge(includeEarlier)))
             return false;
         if (row.IsBundle && filter != "Animation Packs") return false;
 
@@ -866,6 +891,17 @@ public partial class MainWindow
             _ => true
         };
     }
+
+    private int? UgcViewMaximumPrice() => _ugcMaximumPrice?.SelectedIndex switch
+    {
+        0 => 500, 1 => 1000, 2 => 2500, 3 => 5000, 4 => null,
+        _ => UgcScannerPriceVisibilityPolicy.DefaultMaximumRobux
+    };
+
+    private long UgcViewMaximumStock() => _ugcStockFilter?.SelectedIndex switch
+    {
+        1 => 10L, 2 => 50L, 3 => 100L, _ => long.MaxValue
+    };
 
     private void ApplyLiveDropSort()
     {
@@ -939,6 +975,8 @@ public partial class MainWindow
             !ItemInputParser.TryParseAsset(_liveDropSearch.Text, out var itemKey, out _)) return;
         _lastRequestedUgcAsset = itemKey.Id;
         _lastUgcLinkRequestedAt = DateTimeOffset.UtcNow;
+        _lastUgcDirectCheck = null;
+        _lastUgcDirectCandidate = null;
         _services.UgcHunterService.PrioritizeAsset(itemKey.Id);
         _liveDropSearch.Text = itemKey.Id.ToString(CultureInfo.InvariantCulture);
         UpdateLiveDropVisibleRows();
@@ -960,6 +998,14 @@ public partial class MainWindow
                 !visibleItems.Contains(_liveDropGrid.SelectedItem))
                 _liveDropGrid.SelectedItem = visibleItems.FirstOrDefault();
             UpdateLiveDropInspector();
+        }
+        var checkingLink = _liveDropScope == "UGC" && _lastRequestedUgcAsset > 0 &&
+            string.Equals(_liveDropSearch?.Text.Trim(), _lastRequestedUgcAsset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        if (_ugcCheckFeedback is not null)
+        {
+            _ugcCheckFeedback.Visibility = checkingLink ? Visibility.Visible : Visibility.Collapsed;
+            _ugcCheckFeedback.Text = checkingLink ? ExplainUgcDirectCheck(_liveDropView?.Cast<LiveDropRow>().Any(x =>
+                x.Ugc is not null && x.Id == _lastRequestedUgcAsset) == true) : "";
         }
         if (_liveDropCount is not null)
         {
@@ -985,21 +1031,46 @@ public partial class MainWindow
                     _liveDropCount.ToolTip = "Use Filters → Include under 50% sold to see these affordable listings.";
                 }
             }
-            if (_liveDropScope == "UGC" && visible == 0 && _lastRequestedUgcAsset > 0 &&
-                string.Equals(_liveDropSearch?.Text.Trim(), _lastRequestedUgcAsset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
-            {
-                var candidate = _liveDropRows.FirstOrDefault(row => row.Id == _lastRequestedUgcAsset && row.Ugc is not null);
-                _liveDropCount.Text += candidate is not null
-                    ? " · Checked item is hidden by the scanner rules or filters"
-                    : _hunterLastRefreshUtc >= _lastUgcLinkRequestedAt
-                        ? " · No verified match yet; retries automatically"
-                        : " · Direct check queued for next scan";
-            }
-            else if (_liveDropScope == "UGC" && visible == 0)
+            if (_liveDropScope == "UGC" && visible == 0 && !checkingLink)
                 _liveDropCount.Text += available > 0
                     ? (_liveDropOnlyOpportunities?.IsChecked == true ? " · No qualified matches" : " · No affordable/filter matches")
                     : " · No current verified stock";
         }
+    }
+
+    private string ExplainUgcDirectCheck(bool visible)
+    {
+        if (_lastUgcDirectCheck is not { } check)
+            return _ugcScanSchedule.IsRunning ? "Direct check queued · scan in progress." :
+                _ugcScanSchedule.NextAttemptAtUtc > DateTimeOffset.UtcNow
+                    ? $"Direct check queued · next scan after {_ugcScanSchedule.NextAttemptAtUtc.ToLocalTime():h:mm:ss tt}."
+                    : "Direct check queued for the next scan.";
+        if (_lastUgcDirectCandidate is not { } item)
+            return check.Verification;
+        if (!UgcActiveStockPolicy.IsActiveSnapshot(item.PrimaryMarketVerified, item.UnitsAvailable,
+            item.Price, item.ObservedAtUtc, DateTimeOffset.UtcNow))
+            return "Last checked stock has expired. Current price and availability are unknown.";
+        var rule = UgcDirectCheckExplanation.ScannerFilterReason(item.Price, item.BuyingPriceCeiling,
+            item.EarlierLowerVerifiedOriginalPrice, item.HasScannerBuyingPrice, item.UnitsAvailable,
+            item.TotalSupply, _ugcShowEarlier?.IsChecked == true, item.CreatedAtUtc, DateTimeOffset.UtcNow);
+        if (rule is not null) return rule;
+        if (!visible)
+        {
+            var row = FromUgc(item, DateTimeOffset.UtcNow);
+            if (_liveDropOnlyOpportunities?.IsChecked == true && !row.IsOpportunity)
+                return "Verified, but it doesn’t qualify for Opportunities only.";
+            if (UgcViewMaximumPrice() is { } priceLimit && item.Price > priceLimit)
+                return $"Verified, but over your {priceLimit:N0} R$ view filter.";
+            if (item.UnitsAvailable > UgcViewMaximumStock())
+                return "Verified, but above the remaining-stock filter.";
+            var category = _liveDropTypeFilter?.SelectedItem?.ToString();
+            if ((category == "Accessories" && row.IsEmote) || (category == "Emotes" && !row.IsEmote) ||
+                category == "Animation Packs" || (category == "Emissive / PBR" && !row.IsVerifiedSpecialMaterial))
+                return "Verified, but hidden by the selected category filter.";
+            return "Verified and eligible. Updating the list.";
+        }
+        return check.InAutomaticSelection ? "Verified in the automatic scan." :
+            "Found by Check Link; the automatic pass did not select it.";
     }
 
     private void UpdateLiveDropInspector()

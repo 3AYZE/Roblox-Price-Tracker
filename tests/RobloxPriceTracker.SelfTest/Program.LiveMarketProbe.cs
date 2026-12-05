@@ -30,7 +30,9 @@ internal static partial class Program
                 {
                     if (source == "UGC")
                     {
-                        var result = await new RobloxUgcDiscoveryService(client, logger).DiscoverAsync(deadline.Token);
+                        var scanner = new RobloxUgcDiscoveryService(client, logger);
+                        scanner.SetCategorySearchSlots(3);
+                        var result = await scanner.DiscoverAsync(deadline.Token);
                         var now = DateTimeOffset.UtcNow;
                         var fresh = result.Items.Count(x => UgcActiveStockPolicy.IsActiveSnapshot(
                             x.PrimaryMarketVerified, x.UnitsAvailable, x.Price, x.VerifiedAtUtc, now));

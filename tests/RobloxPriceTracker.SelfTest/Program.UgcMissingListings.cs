@@ -100,6 +100,8 @@ internal static partial class Program
             var result = await service.DiscoverAsync(priorityAssetIds: ids.Concat(ids).ToArray());
             AssertTrue(result.IsPartial);
             AssertEqual(4, result.Items.Count);
+            AssertEqual(4, result.DirectChecks.Count);
+            AssertTrue(result.DirectChecks.Values.All(x => !x.InAutomaticSelection && x.Verification == "Verified creator stock."));
             foreach (var row in result.Items)
             {
                 var input = reported.Single(x => x.Id == row.AssetId);

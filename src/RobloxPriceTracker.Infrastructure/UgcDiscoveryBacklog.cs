@@ -13,14 +13,20 @@ internal sealed class UgcDiscoveryBacklog(TimeSpan maxAge)
 
     public UgcPendingCandidate[] Snapshot() => _pending.Values.ToArray();
 
+    public void Remove(IEnumerable<long> ids)
+    {
+        foreach (var id in ids) _pending.Remove(id);
+    }
+
     public void Restore(IEnumerable<UgcPendingCandidate> candidates, DateTimeOffset now)
     {
-        foreach (var row in candidates.Take(MaxPending * 2).Where(x => x.Id > 0 && x.Hint is >= 0 and <= 2 &&
-                     x.QueuedAt <= now && now - x.QueuedAt < maxAge).OrderBy(x => x.QueuedAt))
-        {
-            if (_pending.Count >= MaxPending) break;
-            _pending.TryAdd(row.Id, row);
-        }
+        var rows = _pending.Values.Concat(candidates.Take(MaxPending * 2))
+            .Where(x => x.Id > 0 && x.Hint is >= 0 and <= 2 &&
+                     x.QueuedAt <= now && now - x.QueuedAt < maxAge)
+            .OrderBy(x => x.QueuedAt).ThenByDescending(x => x.Hint)
+            .DistinctBy(x => x.Id).Take(MaxPending).ToArray();
+        _pending.Clear();
+        foreach (var row in rows) _pending[row.Id] = row;
     }
 
     public long[] SelectAndRemember(IReadOnlyList<long> preferred, IReadOnlyList<long> found,

@@ -5,4 +5,7 @@ internal sealed record UgcFeedCheckpoint(string Name, string Endpoint, string Cu
     DateTimeOffset StartedAt, bool RefreshHead);
 internal sealed record UgcSearchCheckpoint(int Schema, long Rotation, DateTimeOffset SavedAt,
     DateTimeOffset SearchRetryAt, DateTimeOffset DetailsRetryAt, UgcFeedCheckpoint[] Cursors,
-    UgcPendingCandidate[] Pending, UgcPendingCandidate[] InFlight, long[] RecentlySelected);
+    UgcPendingCandidate[] Pending, UgcPendingCandidate[] InFlight, long[] RecentlySelected)
+{
+    public Dictionary<string, int>? CategoryVisits { get; init; }
+}
