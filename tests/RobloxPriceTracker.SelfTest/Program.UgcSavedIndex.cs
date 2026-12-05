@@ -31,8 +31,8 @@ internal static partial class Program
             new UgcSavedIndexPolicy.Recheck(i, 8, 301 - i, now.AddMinutes(-5),
                 i <= 12 ? default : now.AddMinutes(-5), false)).ToArray();
         var selected = UgcSavedIndexPolicy.SelectRechecks(rows, now);
-        AssertEqual(24, selected.Length);
-        AssertEqual(24, selected.Distinct().Count());
+        AssertEqual(40, selected.Length);
+        AssertEqual(40, selected.Distinct().Count());
         AssertTrue(Enumerable.Range(1, 12).All(i => selected.Contains(i)));
         AssertTrue(selected.Contains(300));
         var next = UgcSavedIndexPolicy.SelectRechecks(rows.Select(x =>
@@ -40,6 +40,36 @@ internal static partial class Program
         AssertTrue(!next.Intersect(selected).Any());
         AssertTrue(UgcSavedIndexPolicy.SelectRechecks(rows.Take(4), now).Length == 4);
         return Task.CompletedTask;
+    }
+
+    private static async Task TestUgcSavedStockDirectRecheckAsync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var requests = 0;
+        var saved = Enumerable.Range(1, 4).Select(i => new RobloxUgcCatalogCandidate(
+            980000 + i, "Fixture", "Creator", 123, 8, "Hat", 95, 90, 10, 100, 0,
+            $"fixture-{i}", PrimaryMarketVerified: true) { VerifiedAtUtc = now.AddHours(-1) }).ToArray();
+        using var http = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            AssertEqual("apis.roblox.com", request.RequestUri!.Host);
+            requests++;
+            return Task.FromResult(JsonResponse(new[] {
+                new { collectibleItemId = "fixture-1", itemTargetId = 980001L, price = 95, assetStock = 100, unitsAvailableForConsumption = 0, saleLocationType = "ShopAndAllExperiences" },
+                new { collectibleItemId = "fixture-2", itemTargetId = 980002L, price = 109, assetStock = 100, unitsAvailableForConsumption = 3, saleLocationType = "ShopAndAllExperiences" },
+                new { collectibleItemId = "fixture-3", itemTargetId = 980003L, price = 95, assetStock = 100, unitsAvailableForConsumption = 2, saleLocationType = "ShopAndAllExperiences" },
+                new { collectibleItemId = "fixture-4", itemTargetId = 999999L, price = 95, assetStock = 100, unitsAvailableForConsumption = 0, saleLocationType = "ShopAndAllExperiences" }
+            }));
+        }));
+        var service = new RobloxUgcDiscoveryService(http, MissingUgcProbeLog());
+        var result = await service.RecheckSavedAsync(saved);
+        AssertEqual(1, requests);
+        AssertTrue(result.InvalidatedAssetIds.ToHashSet().SetEquals(new long[] { 980001, 980002 }));
+        AssertEqual(980003L, result.Items.Single().AssetId);
+        AssertEqual(2L, result.Items.Single().UnitsAvailable);
+        AssertTrue(result.Items.Single().VerifiedAtUtc > saved[2].VerifiedAtUtc);
+        AssertTrue(result.Items.Single().StockOnlyRecheck);
+        AssertTrue(result.IsPartial); // mismatched ID is not proof of sellout
+        return;
     }
 
     private static async Task TestUgcSearchCheckpointAcrossRestartAsync()

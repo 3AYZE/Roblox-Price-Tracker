@@ -772,7 +772,9 @@ public partial class MainWindow
                 : item.Recommendation,
             Evidence = lastSeen
                 ? $"Original stock last verified {item.ObservedAtUtc.ToLocalTime():g}. Current price and availability are unknown."
-                : item.PrimaryMarketVerified ? $"Purchasable original stock verified · {item.MaterialText}"
+                : item.PrimaryMarketVerified ? item.StockOnlyRecheck
+                    ? "Original stock rechecked · category metadata from previous scan"
+                    : $"Purchasable original stock verified · {item.MaterialText}"
                 : "Catalog price is only a quote; original stock not verified and no buy recommendation",
             Explanation = $"PRICE INTEGRITY {item.PriceIntegrityText}\n{item.PriceIntegrityExplanation}\n" +
                 $"{item.BuyingPriceText}\n{item.BuyingPriceExplanation}\n" +

@@ -53,6 +53,7 @@ public sealed record RobloxUgcCatalogCandidate(
 {
     public DateTimeOffset? VerifiedAtUtc { get; init; }
     public DateTimeOffset? CreatedAtUtc { get; init; }
+    public bool StockOnlyRecheck { get; init; }
 }
 
 public sealed record UgcDirectCheck(bool InAutomaticSelection, string Verification);
@@ -262,6 +263,64 @@ public sealed class RobloxUgcDiscoveryService
         _progressPath = expandDiscovery ? progressPath : null;
         _discoveryBacklog = new UgcDiscoveryBacklog(_progressPath is null
             ? TimeSpan.FromMinutes(40) : UgcSavedIndexPolicy.MaximumAge);
+    }
+
+    // Saved rows already contain a previously verified asset/collectible pair.
+    // Stock revalidation needs no search or catalog-detail quota. Do not infer
+    // withdrawal from a missing/error response, or renew a cached timestamp.
+    public async Task<RobloxUgcDiscoveryResult> RecheckSavedAsync(
+        IReadOnlyList<RobloxUgcCatalogCandidate> saved, CancellationToken cancellationToken = default)
+    {
+        var rows = saved.Where(x => x.AssetId > 0 && x.PrimaryMarketVerified &&
+                x.VerifiedAtUtc.HasValue && !string.IsNullOrWhiteSpace(x.CollectibleItemId))
+            .DistinctBy(x => x.AssetId).Take(UgcSavedIndexPolicy.MaximumRechecksPerScan).ToArray();
+        var quotes = await _marketplaceItems.GetManyAsync(rows.Select(x => x.CollectibleItemId!),
+            cancellationToken).ConfigureAwait(false);
+        var active = new List<RobloxUgcCatalogCandidate>();
+        var withdrawn = new HashSet<long>();
+        var partial = false;
+        foreach (var row in rows)
+        {
+            if (!quotes.TryGetValue(row.CollectibleItemId!, out var quote) ||
+                quote.VerifiedAtUtc is not { } verified || verified < row.VerifiedAtUtc!.Value)
+            {
+                partial = true;
+                continue;
+            }
+            if (UgcActiveStockPolicy.IsConfirmedWithdrawal(row.AssetId, row.CollectibleItemId, quote))
+            {
+                withdrawn.Add(row.AssetId);
+                continue;
+            }
+            if (!UgcActiveStockPolicy.IsMarketplaceVerified(row.AssetId, row.CollectibleItemId, quote))
+            {
+                partial = true;
+                continue;
+            }
+            // A verified higher creator price violates the historical entry
+            // rule even if the catalog endpoint is currently inaccessible.
+            if (quote.Price > row.Price)
+            {
+                withdrawn.Add(row.AssetId);
+                continue;
+            }
+            if (!UgcActiveStockPolicy.CanShowInStock(true, quote.UnitsAvailable, quote.TotalStock, true))
+            {
+                partial = true;
+                continue;
+            }
+            active.Add(row with
+            {
+                Price = quote.Price!.Value, UnitsAvailable = quote.UnitsAvailable,
+                TotalQuantity = quote.TotalStock, PurchaseCount = quote.PrimarySales ?? row.PurchaseCount,
+                LowestResalePrice = quote.LowestResalePrice, HasResellers = quote.HasResellers,
+                VerifiedAtUtc = verified, StockOnlyRecheck = true
+            });
+        }
+        _logger.Info($"UGC saved-stock recheck: {rows.Length} requested, {active.Count} verified, " +
+            $"{withdrawn.Count} withdrawn or repriced, {rows.Length - active.Count - withdrawn.Count} unresolved.");
+        return new RobloxUgcDiscoveryResult(active, rows.Length, 0)
+        { IsPartial = partial, InvalidatedAssetIds = withdrawn.ToArray() };
     }
 
     public async Task<RobloxUgcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken = default,

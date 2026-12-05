@@ -75,6 +75,7 @@ internal static partial class Program
             ("UGC Check Link explains price, age, edition, and sell-through without relaxing filters", TestUgcDirectCheckExplanationAsync),
             ("UGC saved index keeps verified history without reviving withdrawn or invalid rows", TestUgcSavedIndexMergeAsync),
             ("UGC adaptive saved rechecks prioritize low stock without starving older entries", TestUgcAdaptiveRechecksAsync),
+            ("UGC saved stock directly verifies sellouts and repricing without catalog search", TestUgcSavedStockDirectRecheckAsync),
             ("UGC bulk search resumes its queue and page 25 across restarts", TestUgcSearchCheckpointAcrossRestartAsync),
             ("UGC search expands, revisits fresh listings, and verifies screenshot examples automatically", TestUgcExpandingSearchAsync),
             ("Four reported UGC listings are verified directly during search cooldown", TestReportedUgcListingsAsync),

@@ -5,7 +5,7 @@ public static class UgcSavedIndexPolicy
 {
     public const int MaximumRows = 1200;
     public static readonly TimeSpan MaximumAge = TimeSpan.FromHours(24);
-    public const int MaximumRechecksPerScan = 24;
+    public const int MaximumRechecksPerScan = 40;
 
     public static bool IsRetained(DateTimeOffset verifiedAt, DateTimeOffset now) =>
         verifiedAt != default && verifiedAt <= now && now - verifiedAt <= MaximumAge;
@@ -22,14 +22,16 @@ public static class UgcSavedIndexPolicy
             (x.SavedOnly || now - x.VerifiedAt >= TimeSpan.FromSeconds(90)) &&
             now - x.LastAttempt >= TimeSpan.FromMinutes(3))
             .GroupBy(x => x.Id).Select(x => x.First()).ToArray();
-        var budget = due.Length >= 240 ? 24 : due.Length >= 80 ? 16 : 8;
+        // A dedicated Marketplace pass fits forty saved collectibles in one
+        // request. Small indexes should not need several passes to get checked.
+        var budget = Math.Min(MaximumRechecksPerScan, due.Length);
         var selected = new List<long>(budget);
         var seen = new HashSet<long>();
         var emotes = 0;
         void Add(Recheck row)
         {
             if (selected.Count >= budget || seen.Contains(row.Id) ||
-                (row.AssetType == 61 && emotes >= 2)) return;
+                (row.AssetType == 61 && emotes >= 8)) return;
             if (row.AssetType == 61) emotes++;
             seen.Add(row.Id);
             selected.Add(row.Id);
