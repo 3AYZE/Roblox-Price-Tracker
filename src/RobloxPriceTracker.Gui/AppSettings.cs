@@ -17,9 +17,17 @@ public sealed class AppSettings
     public bool StartMinimizedToTray { get; set; } = true;
     public int StartupDelaySeconds { get; set; } = 15;
     public int UgcCategorySearchSlots { get; set; } = 3;
+    public LiveDropUiPreferences? LiveDropUi { get; set; }
     public bool AutoUpdateEnabled { get; set; } = true;
     public string UpdateChannel { get; set; } = "Latest";
 }
+
+public sealed record LiveDropScopePreferences(int Category = 0, int Sort = 0, bool Opportunities = false,
+    bool ShowEarlier = false, int MaximumPrice = 0, int MaximumStock = 0, double[]? ColumnWidths = null);
+
+public sealed record LiveDropUiPreferences(LiveDropScopePreferences? Ugc = null,
+    LiveDropScopePreferences? Official = null, bool DetailsVisible = true, double DetailsWidth = 300,
+    double WindowWidth = 1440, double WindowHeight = 900, bool Maximized = false);
 
 public sealed class AppSettingsStore
 {

@@ -682,6 +682,7 @@ public partial class MainWindow : Window
     private async Task RefreshHunterAsync(bool silent)
     {
         if (!_ugcScanSchedule.TryBegin(DateTimeOffset.UtcNow)) return;
+        UpdateLiveDropScopeStatus();
         var outcome = UgcContinuousScanSchedule.Outcome.Failed;
         if (_hunterUpdatedText is not null) _hunterUpdatedText.Text = "Scanning Roblox Marketplace…";
         if (_hunterErrorText is not null && !silent) _hunterErrorText.Visibility = Visibility.Collapsed;
@@ -709,6 +710,8 @@ public partial class MainWindow : Window
                 UpdateLiveDropScopeStatus();
             });
             var snapshot = await _services.UgcHunterService.RefreshAsync(progress: progress);
+            _lastLiveDropActivity = snapshot.Activity;
+            _lastLiveDropRateLimited = false;
             acceptPreview = false;
             var selectedAssetId = (_hunterGrid?.SelectedItem as UgcHunterItem)?.AssetId;
             _hunterScanPartial = snapshot.IsPartial;
@@ -753,6 +756,7 @@ public partial class MainWindow : Window
         {
             acceptPreview = false;
             _hunterRefreshFailed = true;
+            _lastLiveDropRateLimited = ex is RobloxUgcDiscoveryException { Kind: RobloxUgcDiscoveryFailureKind.RateLimited };
             _services.Logger.Error($"UGC Hunter refresh failed: {ex}");
             var hasCachedRows = _hunterRows.Count > 0;
             if (_hunterUpdatedText is not null)
