@@ -120,7 +120,10 @@ public sealed class RobloxUgcDiscoveryService
     private readonly HashSet<long> _recentSelections = new();
     private const int RecentSelectionLimit = MaxDiscoveryIds * 5;
     private const int MaxPagesPerFeedSweep = 24;
-    private const int RefreshRecentHeadEvery = 4;
+    private const string RecentHeadFeed = "recent-head";
+    private const string RecentDeepFeed = "recent-limiteds";
+    private readonly UgcDiscoveryMemory _discoveryMemory = new();
+    private readonly Dictionary<string, UgcFeedYield> _feedYields = new(StringComparer.Ordinal);
     private static readonly TimeSpan FeedSweepLifetime = TimeSpan.FromHours(12);
 
     private sealed record HydrationResult(IReadOnlyList<RobloxUgcCatalogCandidate> Items, int Rows, int Requests);
@@ -173,10 +176,20 @@ public sealed class RobloxUgcDiscoveryService
         var slots = Volatile.Read(ref _categorySlots);
         var categories = slots == 2 ? UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(pairRotation)
             : UgcDiscoverySelectionPolicy.LeastCoveredCategories(_categoryVisits, rotation, slots);
-        IEnumerable<DiscoveryFeed> broad = slots == 2 ? DiscoveryFeeds : DiscoveryFeeds.Take(3)
-            .Skip((int)(rotation % 3)).Concat(DiscoveryFeeds.Take((int)(rotation % 3))).Take(5 - slots)
-            .Append(DiscoveryFeeds[3]);
-        var feeds = broad.Concat(categories.Select(keyword =>
+        // Two distinct newest-feed slots: one always reads the head, the
+        // other continues the existing cursor. Keep the six-page budget.
+        // The multiplier still reserves exactly 2–4 category slots.
+        var broad = DiscoveryFeeds.Take(3).ToArray();
+        var newest = DiscoveryFeeds[3];
+        var head = newest with { Name = RecentHeadFeed };
+        var broadCount = 4 - slots;
+        var selectedBroad = new List<DiscoveryFeed>();
+        if (broadCount == 2) selectedBroad.Add(broad[0]);
+        selectedBroad.AddRange(broad.Where(x => !selectedBroad.Contains(x))
+            .OrderByDescending(x => FeedPriority(x.Name, rotation))
+            .ThenBy(x => x.Name, StringComparer.Ordinal)
+            .Take(broadCount - selectedBroad.Count));
+        var categoryFeeds = categories.Select(keyword =>
             {
                 var query = "https://catalog.roblox.com/v1/search/items/details?Category=1&salesTypeFilter=2&Limit=30&Keyword=" +
                     Uri.EscapeDataString(keyword);
@@ -208,17 +221,34 @@ public sealed class RobloxUgcDiscoveryService
                     useKeyword ? keywordFeed : primary,
                     useKeyword ? ceiling > 0 ? new Uri(query + "&SortType=3") : null : keywordFeed,
                     MaxPages: 1, Budget: 30, Weight: 0.65d, ReserveEmotes: keyword == "Emote", CategoryLane: keyword);
-            })).ToArray();
-        // Rotate the leading feed as well as the selected IDs. Even if every
-        // scan is cut short by throttling, categories get an opportunity.
-        if (slots > 2)
+            }).ToArray();
+        var feeds = new List<DiscoveryFeed>(6);
+        // Fairness under throttling: on alternate visits let a category lead;
+        // otherwise give the newest head first access. Preserve first-pass
+        // day-feed compatibility with existing saved cursors.
+        if (rotation == 0 && selectedBroad.Count > 0)
         {
-            var broadCount = 6 - slots;
-            // Start half the passes with the least-covered category. This
-            // gives categories airtime even if Roblox cuts a pass short.
-            offset = rotation % 2 == 0 ? broadCount : (int)(rotation / 2 % broadCount);
+            feeds.Add(selectedBroad[0]);
+            selectedBroad.RemoveAt(0);
         }
-        return feeds.Skip(offset).Concat(feeds.Take(offset)).ToArray();
+        else if (rotation % 3 == 2 && categoryFeeds.Length > 0)
+        {
+            feeds.Add(categoryFeeds[0]);
+            categoryFeeds = categoryFeeds.Skip(1).ToArray();
+        }
+        feeds.Add(head);
+        feeds.Add(newest);
+        feeds.AddRange(selectedBroad);
+        feeds.AddRange(categoryFeeds);
+        return feeds;
+    }
+
+    private double FeedPriority(string name, long rotation)
+    {
+        if (!_feedYields.TryGetValue(name, out var stats)) return 2;
+        // Exploration bonus prevents permanent starvation of a low-yield feed.
+        return stats.UniqueRate + Math.Clamp((rotation - stats.LastVisit) / 6d, 0, 2);
+    }
     }
 
     private static readonly Uri DetailsEndpoint = new("https://catalog.roblox.com/v1/catalog/items/details");
@@ -229,7 +259,9 @@ public sealed class RobloxUgcDiscoveryService
     private const int DetailIsolationChunkSize = 10;
     private const int MaxMarketplaceBatchSize = 40;
     private const int MaxRateLimitAttempts = 1;
-    private static readonly TimeSpan DiscoveryCacheDuration = TimeSpan.FromMinutes(2);
+    // Only coalesce immediate duplicate callers. The 45-second facade and
+    // continuous-scan schedule already bound real discovery cadence.
+    private static readonly TimeSpan DiscoveryCacheDuration = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan InterPageDelay = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan InterFeedDelay = TimeSpan.FromMilliseconds(400);
     private static readonly TimeSpan InterDetailBatchDelay = TimeSpan.FromMilliseconds(350);
@@ -335,6 +367,15 @@ public sealed class RobloxUgcDiscoveryService
             if (_progressPath is not null && _inFlight.Length > 0)
                 _discoveryBacklog.Restore(_inFlight, _clock.GetUtcNow());
             var result = await DiscoverCoreAsync(cancellationToken, priorityAssetIds, recheckAssetIds).ConfigureAwait(false);
+            if (_expandDiscovery)
+            {
+                var now = _clock.GetUtcNow();
+                foreach (var row in result.Items)
+                    _discoveryMemory.MarkChecked(row.AssetId, now,
+                        row.UnitsAvailable > row.TotalQuantity / 2 ? TimeSpan.FromMinutes(3) : TimeSpan.FromMinutes(5));
+                foreach (var id in result.InvalidatedAssetIds)
+                    _discoveryMemory.MarkChecked(id, now, TimeSpan.FromMinutes(30));
+            }
             if (_inFlight.Length > 0)
             {
                 // If discovery or hydrate threw before reaching here, keep
@@ -345,6 +386,10 @@ public sealed class RobloxUgcDiscoveryService
                 _inFlight = _inFlight.Where(x => !completed.Contains(x.Id)).ToArray();
                 await SaveCheckpointAsync(cancellationToken).ConfigureAwait(false);
             }
+            // Persist successful verification memory even when the final
+            // batch emptied the queue or there was no in-flight checkpoint.
+            if (_progressPath is not null)
+                await SaveCheckpointAsync(cancellationToken).ConfigureAwait(false);
             return result;
         }
         catch (RobloxUgcDiscoveryException)
@@ -386,6 +431,12 @@ public sealed class RobloxUgcDiscoveryService
                 _recentSelectionOrder.Enqueue(id);
             }
             _discoveryBacklog.Restore((disk.InFlight ?? []).Concat(disk.Pending ?? []), now);
+            _discoveryMemory.Restore(disk.DiscoveryMemory ?? [], now);
+            foreach (var pair in (disk.FeedYields ?? new()).Where(x =>
+                         DiscoveryFeeds.Any(feed => feed.Name == x.Key) &&
+                         double.IsFinite(x.Value.UniqueRate) && x.Value.UniqueRate is >= 0 and <= 1 &&
+                         x.Value.LastVisit >= 0 && x.Value.LastVisit <= _categoryRotation))
+                _feedYields[pair.Key] = pair.Value;
             _searchRetryAtUtc = RestoreDeadline(disk.SearchRetryAt, now);
             _detailsRetryAtUtc = RestoreDeadline(disk.DetailsRetryAt, now);
         }
@@ -405,7 +456,9 @@ public sealed class RobloxUgcDiscoveryService
                 _feedResumes.Select(x => new UgcFeedCheckpoint(x.Key, x.Value.Endpoint.AbsoluteUri,
                     x.Value.Cursor, x.Value.PageIndex, x.Value.StartedAt, x.Value.RefreshHead)).ToArray(),
                 _discoveryBacklog.Snapshot(), _inFlight, _recentSelectionOrder.ToArray())
-                { CategoryVisits = new Dictionary<string, int>(_categoryVisits) };
+                { CategoryVisits = new Dictionary<string, int>(_categoryVisits),
+                    DiscoveryMemory = _discoveryMemory.Snapshot(_clock.GetUtcNow()),
+                    FeedYields = new Dictionary<string, UgcFeedYield>(_feedYields) };
             await SafeJsonStore.SaveWithBackupAsync(_progressPath, checkpoint, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -705,14 +758,16 @@ public sealed class RobloxUgcDiscoveryService
 
         var now = _clock.GetUtcNow();
         if (_cachedDiscovery is { } cached && _cachedDiscoveryExpiresAtUtc > now)
-            return cached with { FromCache = true };
+            return cached with { FromCache = true,
+                Ids = cached.Ids.Where(id => _discoveryMemory.IsDue(id, now)).ToArray() };
 
         await _discoveryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             now = _clock.GetUtcNow();
             if (_cachedDiscovery is { } insideCached && _cachedDiscoveryExpiresAtUtc > now)
-                return insideCached with { FromCache = true };
+                return insideCached with { FromCache = true,
+                    Ids = insideCached.Ids.Where(id => _discoveryMemory.IsDue(id, now)).ToArray() };
 
             if (now < _searchRetryAtUtc)
                 return new DiscoveryIdSet([], 0, 0, true, true);
@@ -727,7 +782,7 @@ public sealed class RobloxUgcDiscoveryService
                 // Partial IDs are only discovery hints; all original stock
                 // still needs independent current Marketplace verification.
                 _cachedDiscoveryExpiresAtUtc = _clock.GetUtcNow() +
-                    (refreshed.IsPartial ? TimeSpan.FromMinutes(1) : DiscoveryCacheDuration);
+                    DiscoveryCacheDuration;
             }
             return refreshed;
         }
@@ -752,32 +807,46 @@ public sealed class RobloxUgcDiscoveryService
         RobloxUgcDiscoveryException? firstFailure = null;
         var discoveryRateLimited = false;
         var assetTypes = new Dictionary<long, int>();
+        var now = _clock.GetUtcNow();
+        var newIds = new HashSet<long>();
+        var duplicateHits = 0;
+        var requestedFeeds = new HashSet<string>(StringComparer.Ordinal);
 
         for (var feedIndex = 0; feedIndex < feeds.Count; feedIndex++)
         {
             var feed = feeds[feedIndex];
+            // A head with no continuation cannot yield a distinct deep page.
+            // Spend that slot on an unused broad feed, not the same head twice.
+            if (_expandDiscovery && feed.Name == RecentDeepFeed &&
+                !_feedResumes.ContainsKey(RecentDeepFeed))
+            {
+                var alternate = DiscoveryFeeds.Take(3)
+                    .Where(x => !requestedFeeds.Contains(x.Name) && !feeds.Any(f => f.Name == x.Name))
+                    .OrderByDescending(x => FeedPriority(x.Name, rotation)).FirstOrDefault();
+                if (alternate is null) continue;
+                feed = alternate;
+            }
+            requestedFeeds.Add(feed.Name);
             var activeEndpoint = _unsupportedCategoryRoutes.Contains(feed.PrimaryEndpoint)
                 ? feed.FallbackEndpoint! : feed.PrimaryEndpoint;
-            FeedResume? suspendedSweep = null;
-            string? cursor = null;
+             string? cursor = null;
             var pageIndex = 0;
             var startedAt = _clock.GetUtcNow();
             // A 429 often lands on page two. Keep the last successful page's
             // cursor so the next visit covers new ground at the same request rate.
-            if (_expandDiscovery && _feedResumes.TryGetValue(feed.Name, out var resume))
+            if (_expandDiscovery && feed.Name != RecentHeadFeed &&
+                _feedResumes.TryGetValue(feed.Name, out var resume))
             {
                 if (startedAt - resume.StartedAt < FeedSweepLifetime &&
                     (feed.PrimaryEndpoint.Equals(resume.Endpoint) || feed.FallbackEndpoint?.Equals(resume.Endpoint) == true))
                 {
                     activeEndpoint = feed.PrimaryEndpoint.Equals(resume.Endpoint) ? feed.PrimaryEndpoint : feed.FallbackEndpoint!;
-                    if (resume.RefreshHead)
-                        suspendedSweep = resume;
-                    else
-                    {
-                        cursor = resume.Cursor;
-                        pageIndex = resume.PageIndex;
-                        startedAt = resume.StartedAt;
-                    }
+                    // The separate head lane now owns head refreshes.
+                    // Resume the deep cursor even if an older checkpoint
+                    // carried the legacy RefreshHead flag.
+                    cursor = resume.Cursor;
+                    pageIndex = resume.PageIndex;
+                    startedAt = resume.StartedAt;
                 }
                 else
                     _feedResumes.Remove(feed.Name);
@@ -786,6 +855,8 @@ public sealed class RobloxUgcDiscoveryService
             var producedPage = false;
             var idsFromFeed = new List<long>(feed.Budget);
             var idsFromFeedSeen = new HashSet<long>();
+            var novelFromFeed = 0;
+            var uniqueFromFeed = new HashSet<long>();
 
             for (var page = 0; page < feed.MaxPages && rowsConsidered < feed.Budget; page++)
             {
@@ -840,9 +911,20 @@ public sealed class RobloxUgcDiscoveryService
                     for (var rowIndex = 0; rowIndex < pageHits.Count && rowsConsidered < feed.Budget; rowIndex++)
                     {
                         var id = pageHits[rowIndex].Id;
+                        rowsConsidered++;
+                        if (_expandDiscovery)
+                        {
+                            var novel = _discoveryMemory.Observe(id, now);
+                            if (novel) newIds.Add(id);
+                            else duplicateHits++;
+                            if (uniqueFromFeed.Add(id) && novel) novelFromFeed++;
+                            // Recently verified IDs belong to the stock
+                            // monitor, not the ordinary discovery batch.
+                            // Failed checks are never suppressed by this gate.
+                            if (!_discoveryMemory.IsDue(id, now)) continue;
+                        }
                         if (pageHits[rowIndex].AssetType > 0)
                             assetTypes[id] = pageHits[rowIndex].AssetType;
-                        rowsConsidered++;
                         // Rank within this scan; older results still get a fair
                         // hydration chance when their page leads today.
                         var rank = page * 30 + rowIndex + 1;
@@ -867,13 +949,19 @@ public sealed class RobloxUgcDiscoveryService
                     cursor = next;
                     if (_expandDiscovery)
                     {
-                        if (suspendedSweep is not null)
-                            _feedResumes[feed.Name] = suspendedSweep with { RefreshHead = false };
+                        if (feed.Name == RecentHeadFeed)
+                        {
+                            // Seed a deep sweep only when none exists. Never
+                            // replace an in-progress cursor with page two.
+                            if (!string.IsNullOrWhiteSpace(cursor) &&
+                                (!_feedResumes.TryGetValue(RecentDeepFeed, out var deep) ||
+                                 startedAt - deep.StartedAt >= FeedSweepLifetime))
+                                _feedResumes[RecentDeepFeed] = new(activeEndpoint, cursor, pageIndex, startedAt);
+                        }
                         else if (string.IsNullOrWhiteSpace(cursor))
                             _feedResumes.Remove(feed.Name);
                         else
-                            _feedResumes[feed.Name] = new(activeEndpoint, cursor, pageIndex, startedAt,
-                                RefreshHead: feed.ReserveRecent && pageIndex % RefreshRecentHeadEvery == 0);
+                            _feedResumes[feed.Name] = new(activeEndpoint, cursor, pageIndex, startedAt);
                     }
                 }
 
@@ -886,11 +974,19 @@ public sealed class RobloxUgcDiscoveryService
             if (producedPage)
             {
                 feedsUsed++;
+                if (_expandDiscovery && DiscoveryFeeds.Take(3).Any(x => x.Name == feed.Name))
+                {
+                    var rate = uniqueFromFeed.Count == 0 ? 0 : (double)novelFromFeed / uniqueFromFeed.Count;
+                    var smoothed = _feedYields.TryGetValue(feed.Name, out var oldYield)
+                        ? oldYield.UniqueRate * .65 + rate * .35 : rate;
+                    _feedYields[feed.Name] = new(smoothed, rotation);
+                }
                 if (feed.CategoryLane is { } category)
                     _categoryVisits[category] = _categoryVisits.GetValueOrDefault(category) + 1;
             }
             if (idsFromFeed.Count > 0)
-                feedIdLists.Add(idsFromFeed.OrderBy(id => _expandDiscovery && _recentSelections.Contains(id))
+                feedIdLists.Add(idsFromFeed.OrderByDescending(id => newIds.Contains(id))
+                    .ThenBy(id => _expandDiscovery && _recentSelections.Contains(id))
                     .ThenByDescending(id => signals[id].OfferHint).ToArray());
             // Retry-After applies to the entire scanner, not just one feed.
             if (discoveryRateLimited)
@@ -902,14 +998,22 @@ public sealed class RobloxUgcDiscoveryService
                 await Task.Delay(InterFeedDelay, cancellationToken).ConfigureAwait(false);
         }
 
-        if (signals.Count == 0 && firstFailure is not null)
+        if (pagesUsed == 0 && firstFailure is not null)
             throw firstFailure;
+        if (_expandDiscovery)
+        {
+            _discoveryBacklog.Remove(_discoveryBacklog.Snapshot()
+                .Where(x => !_discoveryMemory.IsDue(x.Id, now)).Select(x => x.Id));
+            _logger.Info($"UGC discovery novelty: {newIds.Count} new IDs, {duplicateHits} repeat hits, " +
+                $"{signals.Count} due candidates, {pagesUsed} pages.");
+        }
 
         // Move recently selected IDs behind unexplored candidates; a healthy
         // repeat snapshot still fills any unused slots and rechecks old offers.
         bool RecentlySelected(long id) => _expandDiscovery && _recentSelections.Contains(id);
         var ordered = signals.Values
-            .OrderBy(x => RecentlySelected(x.AssetId))
+            .OrderByDescending(x => newIds.Contains(x.AssetId))
+            .ThenBy(x => RecentlySelected(x.AssetId))
             .ThenByDescending(x => x.CompositeScore)
             .ThenByDescending(x => x.FeedHits)
             .ThenBy(x => x.BestRank)
@@ -918,7 +1022,7 @@ public sealed class RobloxUgcDiscoveryService
 
         var preferred = UgcDiscoverySelectionPolicy.Select(
             ordered, feedIdLists,
-            recentIds.OrderBy(id => RecentlySelected(id))
+            recentIds.OrderByDescending(id => newIds.Contains(id)).ThenBy(id => RecentlySelected(id))
                 .ThenByDescending(id => signals[id].OfferHint).ToArray(),
             emoteIds.OrderBy(id => RecentlySelected(id))
                 .ThenByDescending(id => signals[id].OfferHint).ToArray(), MaxDiscoveryIds, assetTypes,

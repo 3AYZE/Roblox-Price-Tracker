@@ -8,4 +8,6 @@ internal sealed record UgcSearchCheckpoint(int Schema, long Rotation, DateTimeOf
     UgcPendingCandidate[] Pending, UgcPendingCandidate[] InFlight, long[] RecentlySelected)
 {
     public Dictionary<string, int>? CategoryVisits { get; init; }
+    public UgcDiscoveryMemory.Entry[]? DiscoveryMemory { get; init; }
+    public Dictionary<string, UgcFeedYield>? FeedYields { get; init; }
 }

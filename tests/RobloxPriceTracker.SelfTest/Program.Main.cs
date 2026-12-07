@@ -78,6 +78,7 @@ internal static partial class Program
             ("UGC saved stock directly verifies sellouts and repricing without catalog search", TestUgcSavedStockDirectRecheckAsync),
             ("UGC bulk search resumes its queue and page 25 across restarts", TestUgcSearchCheckpointAcrossRestartAsync),
             ("UGC search expands, revisits fresh listings, and verifies screenshot examples automatically", TestUgcExpandingSearchAsync),
+            ("UGC newest head and deep cursor advance independently and suppress verified duplicates across restart", TestUgcNovelDiscoveryAsync),
             ("Four reported UGC listings are verified directly during search cooldown", TestReportedUgcListingsAsync),
             ("UGC discovery keeps valid rows from a partially bad detail batch", TestUgcDiscoveryRecoversPartialBadDetailBatchAsync),
             ("UGC Hunter accepts positive category-specific original prices", TestUgcHunterMinimumPrimaryPricePolicyAsync),
