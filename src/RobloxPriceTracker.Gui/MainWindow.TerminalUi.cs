@@ -703,6 +703,7 @@ public partial class MainWindow : Window
                 // must not replace a completed or failed refresh.
                 if (!acceptPreview) return;
                 _hunterScanPartial = preview.IsPartial;
+                _lastLiveDropActivity = preview.Activity;
                 _hunterRefreshFailed = false;
                 ApplyHunterScanRows(preview);
                 if (_hunterUpdatedText is not null)
@@ -845,7 +846,7 @@ public partial class MainWindow : Window
         if (_hunterGrid is not null && selectedAssetId is { } id)
             _hunterGrid.SelectedItem = _hunterRows.FirstOrDefault(x => x.AssetId == id);
         UpdateHunterInspector();
-        UpdateLiveDropVisibleRows();
+        UpdateLiveDropVisibleRows(preserveScroll: true);
     }
 
     private async Task RefreshPaperPortfolioAsync()

@@ -10,6 +10,8 @@ public sealed class UgcHunterServiceFacade : IDisposable
     private static readonly TimeSpan MinimumLiveRefreshInterval = TimeSpan.FromSeconds(45);
     private readonly Dictionary<long, DateTimeOffset> _indexRecheckAttempts = new();
     private bool _preferSavedStock = true;
+    private bool _manualCheckQueued;
+    private bool _manualDeferredStockPass;
 
     private static readonly JsonSerializerOptions SnapshotJsonOptions = new()
     {
@@ -91,7 +93,12 @@ public sealed class UgcHunterServiceFacade : IDisposable
 
     public void SetCategorySearchSlots(int slots) => _inner.SetCategorySearchSlots(slots);
 
-    public void PrioritizeAsset(long assetId) => _inner.PrioritizeAsset(assetId);
+    public void PrioritizeAsset(long assetId)
+    {
+        if (assetId <= 0) return;
+        _inner.PrioritizeAsset(assetId);
+        lock (_stateGate) _manualCheckQueued = true;
+    }
 
     public async Task<UgcHunterMarketSnapshot> RefreshAsync(CancellationToken cancellationToken = default,
         IProgress<UgcHunterMarketSnapshot>? progress = null)
@@ -134,7 +141,9 @@ public sealed class UgcHunterServiceFacade : IDisposable
                     _indexRecheckAttempts.GetValueOrDefault(x.AssetId), x.IsSavedOnly)), now);
             // Alternate a dedicated saved-stock pass with ordinary discovery.
             // Catalog cooldown cannot starve a known collectible's stock check.
-            if (_preferSavedStock && rechecks.Length > 0)
+            var deferSaved = _preferSavedStock && rechecks.Length > 0 &&
+                _manualCheckQueued && !_manualDeferredStockPass;
+            if (_preferSavedStock && rechecks.Length > 0 && !deferSaved)
             {
                 var selected = rechecks.ToHashSet();
                 savedStock = rows.Where(x => selected.Contains(x.AssetId) &&
@@ -147,7 +156,16 @@ public sealed class UgcHunterServiceFacade : IDisposable
                     { VerifiedAtUtc = x.ObservedAtUtc, CreatedAtUtc = x.CreatedAtUtc }).ToArray();
             }
             _preferSavedStock = savedStock.Length == 0;
-            if (savedStock.Length > 0) rechecks = savedStock.Select(x => x.AssetId).ToArray();
+            if (savedStock.Length > 0)
+            {
+                _manualDeferredStockPass = false;
+                rechecks = savedStock.Select(x => x.AssetId).ToArray();
+            }
+            else
+            {
+                _manualCheckQueued = false;
+                _manualDeferredStockPass = deferSaved;
+            }
             foreach (var id in rechecks) _indexRecheckAttempts[id] = now;
         }
 

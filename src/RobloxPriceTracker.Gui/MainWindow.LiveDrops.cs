@@ -55,8 +55,9 @@ public sealed class LiveDropRow : INotifyPropertyChanged
     public double SortSalesHigh => Official is { HasRecentSalesCoverage: true } ? -Official.Sales7d : double.MaxValue;
     public DateTimeOffset? StockVerifiedAt => Ugc is { PrimaryMarketVerified: true } ? Ugc.ObservedAtUtc :
         Bundle is { PrimaryMarketVerified: true } ? Bundle.VerifiedAtUtc : null;
+    public bool HasUrgentStock => !IsLastSeen && OriginalUnitsLeft is > 0 and <= 10;
     public string StockFreshness => StockVerifiedAt is { } at
-        ? (IsLastSeen ? "Last seen " : "Verified ") + at.ToLocalTime().ToString("h:mm:ss tt")
+        ? (IsLastSeen ? "Last seen " : "Verified ") + at.ToLocalTime().ToString("MMM d, h:mm:ss tt")
         : "Stock not verified";
     private long? PriceNumber => Official?.FloorPrice ?? QuotedPrice;
     public string Status { get; init; } = "RESEARCH";
@@ -793,7 +794,13 @@ public partial class MainWindow
     internal static DataGridTextColumn CreateLiveDropStockColumn()
     {
         var column = LiveDropColumn("Stock left", nameof(LiveDropRow.StockLeft), 1.08);
-        // Keep the actual original-stock binding; sorting uses the numeric key.
+        var text = new Style(typeof(TextBlock));
+        text.Setters.Add(new Setter(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center));
+        text.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new Binding(nameof(LiveDropRow.StockFreshness))));
+        var urgent = new DataTrigger { Binding = new Binding(nameof(LiveDropRow.HasUrgentStock)), Value = true };
+        urgent.Setters.Add(new Setter(TextBlock.ForegroundProperty, TerminalAmber));
+        text.Triggers.Add(urgent);
+        column.ElementStyle = text;
         column.SortMemberPath = nameof(LiveDropRow.SortStockLow);
         column.CanUserSort = true;
         return column;
@@ -903,8 +910,8 @@ public partial class MainWindow
             if (_liveDropGrid.SelectedItem is null)
                 _liveDropGrid.SelectedItem = _liveDropView?.Cast<object>().FirstOrDefault();
         }
-        if (scroller is not null && Math.Abs(scroller.VerticalOffset - offset) > .1)
-            scroller.ScrollToVerticalOffset(Math.Min(offset, scroller.ScrollableHeight));
+        if (scroller is not null && offset > 0)
+            scroller.ScrollToVerticalOffset(offset);
         UpdateLiveDropInspector();
     }
 
@@ -1174,9 +1181,11 @@ public partial class MainWindow
         await RefreshHunterAsync(silent: true);
     }
 
-    private void UpdateLiveDropVisibleRows()
+    private void UpdateLiveDropVisibleRows(bool preserveScroll = false)
     {
         if (_restoringLiveDropFilters) return;
+        var scroller = preserveScroll ? FindLiveDropScrollViewer(_liveDropGrid) : null;
+        var scrollOffset = scroller?.VerticalOffset ?? 0;
         if (_ugcCheckLink is not null)
             _ugcCheckLink.IsEnabled = _liveDropScope == "UGC" && _liveDropSearch is not null &&
                 ItemInputParser.TryParseAsset(_liveDropSearch.Text, out _, out _);
@@ -1189,6 +1198,8 @@ public partial class MainWindow
                 _liveDropGrid.SelectedItem = visibleItems.FirstOrDefault();
             UpdateLiveDropInspector();
         }
+        if (scroller is not null && scrollOffset > 0)
+            scroller.ScrollToVerticalOffset(scrollOffset);
         var checkingLink = _liveDropScope == "UGC" && _lastRequestedUgcAsset > 0 &&
             (_liveDropManualCheck || string.Equals(_liveDropSearch?.Text.Trim(), _lastRequestedUgcAsset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal));
         if (_ugcCheckFeedback is not null)

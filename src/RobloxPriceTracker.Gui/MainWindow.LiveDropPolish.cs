@@ -9,7 +9,8 @@ public partial class MainWindow
     private void CaptureLiveDropFilters()
     {
         if (!_liveDropScopeInitialized || _restoringLiveDropFilters) return;
-        var widths = _liveDropGrid?.Columns.Select(x => x.ActualWidth).ToArray();
+        // Leave default star columns flexible; only user-resized pixel columns persist.
+        var widths = _liveDropGrid?.Columns.Select(x => x.Width.IsAbsolute ? x.Width.Value : 0d).ToArray();
         _liveDropFilters[_liveDropScope] = new(_liveDropSearch?.Text ?? "",
             _liveDropTypeFilter?.SelectedIndex ?? 0, _liveDropSort?.SelectedIndex ?? 0,
             _liveDropOnlyOpportunities?.IsChecked == true, _ugcShowEarlier?.IsChecked == true,
@@ -159,7 +160,11 @@ public partial class MainWindow
 
     private ContextMenu BuildLiveDropContextMenu(DataGrid grid)
     {
-        var menu = new ContextMenu();
+        var menu = new ContextMenu { Background = TerminalPanel, Foreground = TerminalText, BorderBrush = TerminalBorder };
+        menu.Resources[SystemColors.MenuBrushKey] = TerminalPanel;
+        menu.Resources[SystemColors.MenuTextBrushKey] = TerminalText;
+        menu.Resources[SystemColors.HighlightBrushKey] = TerminalBorder;
+        menu.Resources[SystemColors.HighlightTextBrushKey] = TerminalText;
         var open = new MenuItem { Header = "Open on Roblox" };
         var copy = new MenuItem { Header = "Copy Roblox link" };
         var recheck = new MenuItem { Header = "Recheck stock" };
@@ -177,7 +182,13 @@ public partial class MainWindow
             recheck.IsEnabled = target.Ugc is not null;
             track.IsEnabled = !target.IsBundle;
         };
-        menu.Closed += (_, _) => target = null;
+        // The popup can close before its Click event; retain the selected
+        // target until the next right-click or keyboard invocation.
+        grid.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Apps || (e.Key == Key.F10 && (Keyboard.Modifiers & ModifierKeys.Shift) != 0))
+                target = grid.SelectedItem as LiveDropRow;
+        };
         open.Click += (_, _) => { if (target is { } row) OpenLiveDropOnRoblox(row); };
         copy.Click += (_, _) =>
         {

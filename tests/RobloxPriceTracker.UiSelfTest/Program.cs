@@ -134,6 +134,10 @@ internal static class Program
             Require(MainWindow.ValidLiveDropDimension(double.NaN, 240, 440, 300) == 300 &&
                 MainWindow.ValidLiveDropDimension(99999, 240, 440, 300) == 440,
                 "Invalid saved dimensions are clamped.");
+            var old = new AppSettingsStore(Path.Combine(folder, "old-settings.json"));
+            File.WriteAllText(Path.Combine(folder, "old-settings.json"), "{\"UgcCategorySearchSlots\":2}");
+            var oldSettings = old.LoadAsync().GetAwaiter().GetResult();
+            Require(oldSettings.LiveDropUi is null && oldSettings.UgcCategorySearchSlots == 2, "Legacy settings remain readable.");
             var rows = new[] {
                 new LiveDropRow { Id = 1, Name = "Zeta", QuotedPrice = 95 },
                 new LiveDropRow { Id = 2, Name = "Alpha", QuotedPrice = 9 },
