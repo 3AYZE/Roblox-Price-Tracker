@@ -172,7 +172,7 @@ public sealed class RobloxUgcDiscoveryService
 
     private IReadOnlyList<DiscoveryFeed> BuildDiscoveryFeeds(long rotation)
     {
-        var (pairRotation, offset) = UgcDiscoverySelectionPolicy.LeadingFeed(rotation);
+        var (pairRotation, _) = UgcDiscoverySelectionPolicy.LeadingFeed(rotation);
         var slots = Volatile.Read(ref _categorySlots);
         var categories = slots == 2 ? UgcDiscoverySelectionPolicy.CategoryKeywordsForScan(pairRotation)
             : UgcDiscoverySelectionPolicy.LeastCoveredCategories(_categoryVisits, rotation, slots);
@@ -248,7 +248,6 @@ public sealed class RobloxUgcDiscoveryService
         if (!_feedYields.TryGetValue(name, out var stats)) return 2;
         // Exploration bonus prevents permanent starvation of a low-yield feed.
         return stats.UniqueRate + Math.Clamp((rotation - stats.LastVisit) / 6d, 0, 2);
-    }
     }
 
     private static readonly Uri DetailsEndpoint = new("https://catalog.roblox.com/v1/catalog/items/details");
@@ -375,6 +374,7 @@ public sealed class RobloxUgcDiscoveryService
                         row.UnitsAvailable > row.TotalQuantity / 2 ? TimeSpan.FromMinutes(3) : TimeSpan.FromMinutes(5));
                 foreach (var id in result.InvalidatedAssetIds)
                     _discoveryMemory.MarkChecked(id, now, TimeSpan.FromMinutes(30));
+                _discoveryMemory.TrimIfNeeded(now);
             }
             if (_inFlight.Length > 0)
             {
@@ -384,7 +384,6 @@ public sealed class RobloxUgcDiscoveryService
                 if (!result.IsPartial) completed.UnionWith(_inFlight.Select(x => x.Id));
                 _discoveryBacklog.Remove(completed);
                 _inFlight = _inFlight.Where(x => !completed.Contains(x.Id)).ToArray();
-                await SaveCheckpointAsync(cancellationToken).ConfigureAwait(false);
             }
             // Persist successful verification memory even when the final
             // batch emptied the queue or there was no in-flight checkpoint.
@@ -818,7 +817,9 @@ public sealed class RobloxUgcDiscoveryService
             // A head with no continuation cannot yield a distinct deep page.
             // Spend that slot on an unused broad feed, not the same head twice.
             if (_expandDiscovery && feed.Name == RecentDeepFeed &&
-                !_feedResumes.ContainsKey(RecentDeepFeed))
+                (!_feedResumes.TryGetValue(RecentDeepFeed, out var knownDeep) ||
+                 now - knownDeep.StartedAt >= FeedSweepLifetime ||
+                 knownDeep.Endpoint != feed.PrimaryEndpoint))
             {
                 var alternate = DiscoveryFeeds.Take(3)
                     .Where(x => !requestedFeeds.Contains(x.Name) && !feeds.Any(f => f.Name == x.Name))
@@ -829,7 +830,7 @@ public sealed class RobloxUgcDiscoveryService
             requestedFeeds.Add(feed.Name);
             var activeEndpoint = _unsupportedCategoryRoutes.Contains(feed.PrimaryEndpoint)
                 ? feed.FallbackEndpoint! : feed.PrimaryEndpoint;
-             string? cursor = null;
+            string? cursor = null;
             var pageIndex = 0;
             var startedAt = _clock.GetUtcNow();
             // A 429 often lands on page two. Keep the last successful page's
@@ -1029,7 +1030,8 @@ public sealed class RobloxUgcDiscoveryService
             Volatile.Read(ref _categorySlots) > 2 ? 0 : rotation);
         var selected = _expandDiscovery
             ? _discoveryBacklog.SelectAndRemember(preferred, ordered, assetTypes,
-                id => signals[id].OfferHint, RecentlySelected, MaxDiscoveryIds, _clock.GetUtcNow())
+                id => signals[id].OfferHint, RecentlySelected, MaxDiscoveryIds, _clock.GetUtcNow(),
+                allowPendingOnly: pagesUsed > 0)
             : preferred.ToArray();
         if (_expandDiscovery)
             foreach (var id in selected)

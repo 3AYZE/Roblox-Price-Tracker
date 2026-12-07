@@ -31,7 +31,7 @@ internal sealed class UgcDiscoveryBacklog(TimeSpan maxAge)
 
     public long[] SelectAndRemember(IReadOnlyList<long> preferred, IReadOnlyList<long> found,
         IReadOnlyDictionary<long, int> types, Func<long, int> hint, Func<long, bool> recentlySelected,
-        int capacity, DateTimeOffset now)
+        int capacity, DateTimeOffset now, bool allowPendingOnly = false)
     {
         var foundSet = found.ToHashSet();
         var selected = new List<long>(capacity);
@@ -54,7 +54,7 @@ internal sealed class UgcDiscoveryBacklog(TimeSpan maxAge)
 
         // Give old overflow a turn, while leaving most slots for current
         // feeds. Do not verify only backlog when every search feed failed.
-        if (found.Count > 0)
+        if (found.Count > 0 || allowPendingOnly)
             foreach (var row in _pending.Values.OrderBy(x => x.QueuedAt).ThenByDescending(x => x.Hint))
             {
                 if (selected.Count >= Math.Min(Reserve, capacity / 5)) break;

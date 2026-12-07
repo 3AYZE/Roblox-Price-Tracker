@@ -28,6 +28,11 @@ internal sealed class UgcDiscoveryMemory
     public void MarkChecked(long id, DateTimeOffset now, TimeSpan interval) =>
         _entries[id] = new(id, now, now + interval);
 
+    public void TrimIfNeeded(DateTimeOffset now)
+    {
+        if (_entries.Count > Capacity) Snapshot(now);
+    }
+
     public Entry[] Snapshot(DateTimeOffset now)
     {
         var retained = _entries.Values.Where(x => x.LastSeen <= now && now - x.LastSeen < Lifetime)
