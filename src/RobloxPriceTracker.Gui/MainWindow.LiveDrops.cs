@@ -45,6 +45,8 @@ public sealed class LiveDropRow : INotifyPropertyChanged
     public double RemainingStockRatio => Ugc?.TotalSupply is > 0 && OriginalUnitsLeft is > 0
         ? (double)OriginalUnitsLeft.Value / Ugc.TotalSupply.Value : double.MaxValue;
     public long SortStockLow => OriginalUnitsLeft is > 0 ? OriginalUnitsLeft.Value : long.MaxValue;
+    // Both keys sort ascending so unknown stock stays at the end in either direction.
+    public long SortStockHigh => OriginalUnitsLeft is > 0 ? -OriginalUnitsLeft.Value : long.MaxValue;
     public long SortPriceLow => PriceNumber is > 0 ? PriceNumber.Value : long.MaxValue;
     public long SortPriceHigh => PriceNumber is > 0 ? -PriceNumber.Value : long.MaxValue;
     private long? PriceNumber => Official?.FloorPrice ?? QuotedPrice;
@@ -233,7 +235,7 @@ public partial class MainWindow
             else
             {
                 _liveDropGrid.Columns.Add(LiveDropColumn("ORIGINAL PRICE", nameof(LiveDropRow.OriginalPrice), 1.12));
-                _liveDropGrid.Columns.Add(LiveDropColumn("STOCK LEFT", nameof(LiveDropRow.StockLeft), 1.08));
+                _liveDropGrid.Columns.Add(CreateLiveDropStockColumn());
             }
 
             _liveDropGrid.SelectedItem = null;
@@ -391,9 +393,9 @@ public partial class MainWindow
         {
             Width = 138, Height = 30,
             Margin = new Thickness(8, 0, 0, 0),
-            ToolTip = "Official: lowest resale ask. UGC: verified creator original-sale price."
+            ToolTip = "Price uses verified creator price or Official resale ask. Stock uses remaining original units, not percentage."
         };
-        foreach (var option in new[] { "Best matches", "Lowest price", "Highest price", "Least stock", "Name A–Z" })
+        foreach (var option in new[] { "Best matches", "Lowest price", "Highest price", "Least stock", "Name A–Z", "Most stock" })
             _liveDropSort.Items.Add(option);
         _liveDropSort.SelectedIndex = 0;
         _liveDropSort.SelectionChanged += (_, _) => ApplyLiveDropSort();
@@ -518,7 +520,25 @@ public partial class MainWindow
         _liveDropGrid = CreateLiveDropGrid();
         // Columns are configured separately for each market by SetLiveDropScope.
         _liveDropGrid.SelectionChanged += (_, _) => UpdateLiveDropInspector();
-        _liveDropGrid.MouseDoubleClick += (_, _) => OpenLiveDropOnRoblox();
+        _liveDropGrid.MouseDoubleClick += (_, e) =>
+        {
+            if (e.ChangedButton != MouseButton.Left ||
+                GetLiveDropItemClickTarget(_liveDropGrid, e.OriginalSource as DependencyObject) is not { } row)
+                return;
+            e.Handled = true;
+            OpenLiveDropOnRoblox(row);
+        };
+        _liveDropGrid.Sorting += (_, e) =>
+        {
+            if (!IsLiveDropStockColumn(e.Column)) return;
+            e.Handled = true;
+            var option = e.Column.SortDirection == ListSortDirection.Ascending ? "Most stock" : "Least stock";
+            // Keep the dropdown and column arrow in sync across refreshes and tab changes.
+            if (_liveDropSort is not null && !Equals(_liveDropSort.SelectedItem, option))
+                _liveDropSort.SelectedItem = option;
+            else
+                ApplyLiveDropSort();
+        };
         tableBorder.Child = _liveDropGrid;
 
         var inspector = MakePanel();
@@ -672,6 +692,55 @@ public partial class MainWindow
         ScrollViewer.SetCanContentScroll(grid, true);
         VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
         return grid;
+    }
+
+    internal static DataGridTextColumn CreateLiveDropStockColumn()
+    {
+        var column = LiveDropColumn("STOCK LEFT", nameof(LiveDropRow.StockLeft), 1.08);
+        column.SortMemberPath = nameof(LiveDropRow.SortStockLow);
+        column.CanUserSort = true;
+        return column;
+    }
+
+    private static bool IsLiveDropStockColumn(DataGridColumn column) =>
+        column.SortMemberPath == nameof(LiveDropRow.SortStockLow);
+
+    // MouseDoubleClick on the entire DataGrid also receives header and
+    // scrollbar gestures. Only an actual ITEM cell can open its own listing.
+    internal static LiveDropRow? GetLiveDropItemClickTarget(DataGrid? grid, DependencyObject? origin)
+    {
+        if (grid is null || grid.Columns.Count == 0) return null;
+        for (var current = origin; current is not null && !ReferenceEquals(current, grid);)
+        {
+            if (current is DataGridCell cell)
+                return ReferenceEquals(cell.Column, grid.Columns[0]) &&
+                    ItemsControl.ContainerFromElement(grid, cell) is DataGridRow { Item: LiveDropRow row }
+                    ? row : null;
+            if (current is System.Windows.Controls.Primitives.DataGridColumnHeader or
+                System.Windows.Controls.Primitives.ScrollBar or System.Windows.Controls.Primitives.Thumb)
+                return null;
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : current is FrameworkContentElement content ? content.Parent : null;
+        }
+        return null;
+    }
+
+    internal static void ApplyLiveDropStockSort(ICollectionView view, DataGrid? grid, bool descending)
+    {
+        using (view.DeferRefresh())
+        {
+            view.SortDescriptions.Clear();
+            view.SortDescriptions.Add(new SortDescription(
+                descending ? nameof(LiveDropRow.SortStockHigh) : nameof(LiveDropRow.SortStockLow),
+                ListSortDirection.Ascending));
+            view.SortDescriptions.Add(new SortDescription(nameof(LiveDropRow.Id), ListSortDirection.Ascending));
+        }
+        if (grid is not null)
+            foreach (var column in grid.Columns)
+                column.SortDirection = IsLiveDropStockColumn(column)
+                    ? descending ? ListSortDirection.Descending : ListSortDirection.Ascending
+                    : null;
     }
 
     private static DataGridTextColumn LiveDropColumn(string title, string path, double proportion) => new()
@@ -907,6 +976,15 @@ public partial class MainWindow
     {
         if (_restoringLiveDropFilters || _liveDropView is null) return;
         var option = _liveDropSort?.SelectedItem?.ToString() ?? "Best matches";
+        if (_liveDropScope == "UGC" && option is "Least stock" or "Most stock")
+        {
+            // Explicit stock sorting is strictly by remaining count, even
+            // for last-seen rows (their historical status stays visible).
+            ApplyLiveDropStockSort(_liveDropView, _liveDropGrid, option == "Most stock");
+            return;
+        }
+        if (_liveDropGrid is not null)
+            foreach (var column in _liveDropGrid.Columns) column.SortDirection = null;
         _liveDropView.SortDescriptions.Clear();
         if (_liveDropScope == "UGC")
             _liveDropView.SortDescriptions.Add(new SortDescription(
@@ -1106,7 +1184,11 @@ public partial class MainWindow
 
     private void OpenLiveDropOnRoblox()
     {
-        if (_liveDropGrid?.SelectedItem is not LiveDropRow row) return;
+        if (_liveDropGrid?.SelectedItem is LiveDropRow row) OpenLiveDropOnRoblox(row);
+    }
+
+    private void OpenLiveDropOnRoblox(LiveDropRow row)
+    {
         if (BuildRobloxListingUrl(row.Id, row.IsBundle) is not { } url) return;
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (Exception ex) { _services.Logger.Info($"Unable to open {row.Identity}: {ex.Message}"); }

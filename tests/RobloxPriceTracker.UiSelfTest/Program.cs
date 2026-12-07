@@ -3,6 +3,8 @@ using System.IO;
 using System.Net.Http;
 using RobloxPriceTracker.Infrastructure;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.ComponentModel;
 using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -15,6 +17,7 @@ internal static class Program
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         TestRestoredIndex();
+        TestStockSortAndItemHitTargets();
         var grid = MainWindow.CreateLiveDropGrid();
         grid.Columns.Add(new DataGridTextColumn { Header = "Item", Binding = new Binding(nameof(LiveDropRow.Name)) });
         var fixture = Enumerable.Range(1, 27).Select(id => new LiveDropRow { Id = id, Name = $"Fixture {id}" }).ToArray();
@@ -48,6 +51,66 @@ internal static class Program
             host.Close();
             app.Shutdown();
         }
+    }
+
+    private static void TestStockSortAndItemHitTargets()
+    {
+        var now = DateTimeOffset.UtcNow;
+        LiveDropRow Row(long id, long left, long total, bool lastSeen = false)
+        {
+            var item = new UgcHunterItem(id, $"Fixture {id}", "Creator", 2, "Hair", null,
+                65, total - left, left, total, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "Open", "", "", null,
+                0, 0, 0, [], [], now)
+            {
+                AssetType = 41, PrimaryMarketVerified = true, BuyingPriceCeiling = 65,
+                BuyingPriceClassification = UgcCategoryBuyingPricePolicy.Good,
+                PriceIntegrityClassification = UgcPriceIntegrityPolicy.Passed,
+                IsSavedOnly = lastSeen
+            };
+            return MainWindow.FromUgc(item, now);
+        }
+
+        // The stock count and sell-through order intentionally disagree.
+        var fixtures = new[] { Row(11, 2, 3), Row(12, 10, 1000), Row(13, 100, 10000),
+            Row(14, 9, 10), Row(15, 1, 100, true), new LiveDropRow { Id = 16, Name = "Unknown stock" } };
+        var grid = MainWindow.CreateLiveDropGrid();
+        grid.Columns.Add(new DataGridTextColumn { Header = "ITEM", Binding = new Binding(nameof(LiveDropRow.Name)) });
+        var stock = MainWindow.CreateLiveDropStockColumn();
+        grid.Columns.Add(stock);
+        var view = new ListCollectionView(fixtures);
+        grid.ItemsSource = view;
+        MainWindow.ApplyLiveDropStockSort(view, grid, false);
+        Require(view.Cast<LiveDropRow>().Select(x => x.Id).SequenceEqual(new long[] { 15, 11, 14, 12, 13, 16 }),
+            "Least stock is numeric, including last-seen counts, with unknown at the end.");
+        Require(stock.SortDirection == ListSortDirection.Ascending, "Ascending header arrow.");
+        MainWindow.ApplyLiveDropStockSort(view, grid, true);
+        Require(view.Cast<LiveDropRow>().Select(x => x.Id).SequenceEqual(new long[] { 13, 12, 14, 11, 15, 16 }),
+            "Most stock is numeric, not percentage or text, with unknown at the end.");
+        Require(stock.SortDirection == ListSortDirection.Descending, "Descending header arrow.");
+        view.Refresh();
+        Require(view.Cast<LiveDropRow>().First().Id == 13, "Stock order survives refreshing the collection view.");
+        var host = new Window { Width = 460, Height = 230, Content = grid, ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            host.Show();
+            FlushLayout();
+            var headers = Descendants(grid).OfType<DataGridColumnHeader>().ToArray();
+            var stockHeader = headers.First(x => ReferenceEquals(x.Column, stock));
+            var scrollbar = Descendants(grid).OfType<ScrollBar>().First(x => x.Orientation == Orientation.Vertical);
+            Require(MainWindow.GetLiveDropItemClickTarget(grid, stockHeader) is null, "Stock header cannot open a listing.");
+            Require(MainWindow.GetLiveDropItemClickTarget(grid, scrollbar) is null, "Scrollbar cannot open a listing.");
+            Require(MainWindow.GetLiveDropItemClickTarget(grid, grid) is null, "Grid background cannot open a listing.");
+            var row = grid.ItemContainerGenerator.ContainerFromItem(fixtures[2]) as DataGridRow
+                ?? throw new InvalidOperationException("Expected first realized sorted row.");
+            var itemCell = Descendants(row).OfType<DataGridCell>().First(x => ReferenceEquals(x.Column, grid.Columns[0]));
+            var stockCell = Descendants(row).OfType<DataGridCell>().First(x => ReferenceEquals(x.Column, stock));
+            grid.SelectedItem = fixtures[1];
+            Require(ReferenceEquals(MainWindow.GetLiveDropItemClickTarget(grid, itemCell), fixtures[2]),
+                "Opening an ITEM cell targets the clicked row, not a previously selected item.");
+            Require(MainWindow.GetLiveDropItemClickTarget(grid, stockCell) is null, "Stock cell cannot open a listing.");
+            Console.WriteLine("PASS UGC WPF stock sorting and navigation: numeric ascending/descending, unknown last, safe header/scrollbar/stock-cell hit targets.");
+        }
+        finally { host.Close(); }
     }
 
     private static void TestRestoredIndex()
