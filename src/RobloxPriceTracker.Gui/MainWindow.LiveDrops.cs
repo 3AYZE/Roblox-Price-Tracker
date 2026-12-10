@@ -49,6 +49,16 @@ public sealed class LiveDropRow : INotifyPropertyChanged
     public long SortStockHigh => OriginalUnitsLeft is > 0 ? -OriginalUnitsLeft.Value : long.MaxValue;
     public long SortPriceLow => PriceNumber is > 0 ? PriceNumber.Value : long.MaxValue;
     public long SortPriceHigh => PriceNumber is > 0 ? -PriceNumber.Value : long.MaxValue;
+    public double SortRapLow => Official?.Rap is > 0 ? Official.Rap.Value : double.MaxValue;
+    public double SortRapHigh => Official?.Rap is > 0 ? -Official.Rap.Value : double.MaxValue;
+    public double SortSalesLow => Official is { HasRecentSalesCoverage: true } ? Official.Sales7d : double.MaxValue;
+    public double SortSalesHigh => Official is { HasRecentSalesCoverage: true } ? -Official.Sales7d : double.MaxValue;
+    public DateTimeOffset? StockVerifiedAt => Ugc is { PrimaryMarketVerified: true } ? Ugc.ObservedAtUtc :
+        Bundle is { PrimaryMarketVerified: true } ? Bundle.VerifiedAtUtc : null;
+    public bool HasUrgentStock => !IsLastSeen && OriginalUnitsLeft is > 0 and <= 10;
+    public string StockFreshness => StockVerifiedAt is { } at
+        ? (IsLastSeen ? "Last seen " : "Verified ") + at.ToLocalTime().ToString("MMM d, h:mm:ss tt")
+        : "Stock not verified";
     private long? PriceNumber => Official?.FloorPrice ?? QuotedPrice;
     public string Status { get; init; } = "RESEARCH";
     public string Evidence { get; init; } = "";
@@ -114,7 +124,26 @@ public partial class MainWindow
     private string _liveDropScope = "UGC";
     private bool _liveDropScopeInitialized;
     private bool _restoringLiveDropFilters;
-    private sealed record LiveDropFilters(string Search, int Category, int Sort, bool Opportunities, bool ShowEarlier);
+    private sealed record LiveDropFilters(string Search, int Category, int Sort, bool Opportunities, bool ShowEarlier,
+        int MaximumPrice = 0, int MaximumStock = 0, double[]? ColumnWidths = null);
+    private UgcScanActivity? _lastLiveDropActivity;
+    private bool _lastLiveDropRateLimited;
+    private TextBlock? _liveDropActivityText;
+    private Button? _liveDropDetailsToggle;
+    private Button? _liveDropRecheckButton;
+    private ColumnDefinition? _liveDropDetailsColumn;
+    private ColumnDefinition? _liveDropSplitterColumn;
+    private FrameworkElement? _liveDropInspector;
+    private GridSplitter? _liveDropSplitter;
+    private bool _liveDropDetailsVisible = true;
+    private double _liveDropDetailsWidth = 300;
+    private DispatcherTimer? _liveDropPreferenceTimer;
+    private bool _liveDropPreferencesReady;
+    private bool _liveDropManualCheck;
+    private static readonly string[] LiveDropBaseSorts =
+        ["Best matches", "Lowest price", "Highest price", "Least stock", "Name A–Z", "Most stock", "Name Z–A"];
+    private static readonly string[] LiveDropOfficialSorts =
+        ["Best matches", "Lowest price", "Highest price", "Lowest RAP", "Name A–Z", "Highest RAP", "Name Z–A", "Fewest sales", "Most sales"];
     private readonly Dictionary<string, LiveDropFilters> _liveDropFilters = new();
     private string? _liveBundleScanError;
 
@@ -122,6 +151,11 @@ public partial class MainWindow
     {
         if (DashboardPage.Parent is not Grid host) return;
         _liveBundleResearch = new RobloxAnimationBundleResearchService(_services.HttpClient, _services.Logger);
+        var prefs = _services.Settings.LiveDropUi;
+        if (prefs?.Ugc is { } ugc) _liveDropFilters["UGC"] = FromSavedLiveDropFilters(ugc);
+        if (prefs?.Official is { } official) _liveDropFilters["Official"] = FromSavedLiveDropFilters(official);
+        _liveDropDetailsVisible = prefs?.DetailsVisible ?? true;
+        _liveDropDetailsWidth = ValidLiveDropDimension(prefs?.DetailsWidth ?? 300, 240, 440, 300);
         _liveDropPage = BuildLiveDropPage();
         host.Children.Add(_liveDropPage);
 
@@ -130,6 +164,8 @@ public partial class MainWindow
         ApplyLiveDropSort();
         if (_liveDropGrid is not null) _liveDropGrid.ItemsSource = _liveDropView;
         SetLiveDropScope("UGC");
+        ApplyLiveDropDetailsVisibility();
+        _liveDropPreferencesReady = true;
 
         _hunterRows.CollectionChanged += (_, _) => QueueLiveDropRebuild();
         _officialRows.CollectionChanged += (_, _) => QueueLiveDropRebuild();
@@ -179,10 +215,7 @@ public partial class MainWindow
             UpdateLiveDropScopeStatus();
             return;
         }
-        if (_liveDropScopeInitialized)
-            _liveDropFilters[_liveDropScope] = new LiveDropFilters(
-                _liveDropSearch?.Text ?? "", _liveDropTypeFilter?.SelectedIndex ?? 0,
-                _liveDropSort?.SelectedIndex ?? 0, _liveDropOnlyOpportunities?.IsChecked == true, _ugcShowEarlier?.IsChecked == true);
+        if (_liveDropScopeInitialized) CaptureLiveDropFilters();
         _liveDropScopeInitialized = true;
         _restoringLiveDropFilters = true;
         _liveDropScope = scope;
@@ -191,7 +224,14 @@ public partial class MainWindow
         if (_liveDropOnlyOpportunities is not null)
             _liveDropOnlyOpportunities.IsChecked = saved.Opportunities;
         if (_liveDropSort is not null)
+        {
+            _liveDropSort.Items.Clear();
+            foreach (var option in scope == "Official" ? LiveDropOfficialSorts : LiveDropBaseSorts)
+                _liveDropSort.Items.Add(option);
             _liveDropSort.SelectedIndex = Math.Clamp(saved.Sort, 0, _liveDropSort.Items.Count - 1);
+        }
+        if (_ugcMaximumPrice is not null) _ugcMaximumPrice.SelectedIndex = Math.Clamp(saved.MaximumPrice, 0, 4);
+        if (_ugcStockFilter is not null) _ugcStockFilter.SelectedIndex = Math.Clamp(saved.MaximumStock, 0, 3);
         if (_ugcShowEarlier is not null)
         {
             _ugcShowEarlier.Visibility = scope == "UGC" ? Visibility.Visible : Visibility.Collapsed;
@@ -228,16 +268,20 @@ public partial class MainWindow
             _liveDropGrid.Columns.Add(CreateLiveDropAssetColumn());
             if (scope == "Official")
             {
-                _liveDropGrid.Columns.Add(LiveDropColumn("RESALE FLOOR", nameof(LiveDropRow.ResaleAsk), 1.1));
-                _liveDropGrid.Columns.Add(LiveDropColumn("RAP", nameof(LiveDropRow.Rap), 0.9));
-                _liveDropGrid.Columns.Add(LiveDropColumn("7D SALES", nameof(LiveDropRow.Sales7d), 0.85));
+                _liveDropGrid.Columns.Add(LiveDropColumn("Resale floor", nameof(LiveDropRow.ResaleAsk), 1.1, nameof(LiveDropRow.SortPriceLow)));
+                _liveDropGrid.Columns.Add(LiveDropColumn("RAP", nameof(LiveDropRow.Rap), 0.9, nameof(LiveDropRow.SortRapLow)));
+                _liveDropGrid.Columns.Add(LiveDropColumn("7d sales", nameof(LiveDropRow.Sales7d), 0.85, nameof(LiveDropRow.SortSalesLow)));
             }
             else
             {
-                _liveDropGrid.Columns.Add(LiveDropColumn("ORIGINAL PRICE", nameof(LiveDropRow.OriginalPrice), 1.12));
+                _liveDropGrid.Columns.Add(LiveDropColumn("Price", nameof(LiveDropRow.OriginalPrice), 1.12, nameof(LiveDropRow.SortPriceLow)));
                 _liveDropGrid.Columns.Add(CreateLiveDropStockColumn());
             }
 
+            if (saved.ColumnWidths is { } widths)
+                for (var i = 0; i < Math.Min(widths.Length, _liveDropGrid.Columns.Count); i++)
+                    if (double.IsFinite(widths[i]) && widths[i] >= _liveDropGrid.Columns[i].MinWidth && widths[i] <= 1600)
+                        _liveDropGrid.Columns[i].Width = new DataGridLength(widths[i]);
             _liveDropGrid.SelectedItem = null;
         }
         _restoringLiveDropFilters = false;
@@ -252,6 +296,7 @@ public partial class MainWindow
     private void UpdateLiveDropScopeStatus()
     {
         if (_liveDropStatus is null) return;
+        UpdateLiveDropActivityText();
         if (_liveDropScope == "Official")
         {
             _liveDropStatus.Text = _officialLastRefreshUtc is { } last
@@ -311,7 +356,14 @@ public partial class MainWindow
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 8)
         };
-        root.Children.Add(_liveDropStatus);
+        var scanHeader = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        _liveDropStatus.FontSize = 12;
+        _liveDropStatus.Margin = new Thickness(0, 0, 0, 3);
+        scanHeader.Children.Add(_liveDropStatus);
+        _liveDropActivityText = new TextBlock { Foreground = TerminalMuted, FontSize = 11,
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 3) };
+        scanHeader.Children.Add(_liveDropActivityText);
+        root.Children.Add(scanHeader);
 
         var toolbar = new WrapPanel
         {
@@ -324,16 +376,17 @@ public partial class MainWindow
 
         _liveDropSearch = new TextBox
         {
-            Width = 206,
-            Height = 30,
+            Width = 244,
+            Height = 34,
             VerticalContentAlignment = VerticalAlignment.Center,
             ToolTip = "Search item name or creator, or paste a Roblox catalog link to check"
         };
         _liveDropSearch.TextChanged += (_, _) => UpdateLiveDropVisibleRows();
+        System.Windows.Automation.AutomationProperties.SetName(_liveDropSearch, "Search items or Roblox link");
         toolbar.Children.Add(_liveDropSearch);
         _ugcCheckLink = new Button
         {
-            Content = "CHECK LINK",
+            Content = "Check link",
             Style = (Style)FindResource("SecondaryButtonStyle"),
             ToolTip = "Paste a Roblox catalog link or asset ID in Search, then click here or press Enter",
             IsEnabled = false,
@@ -353,7 +406,7 @@ public partial class MainWindow
         // expand only when requested, instead of filling the toolbar.
         var filters = new Expander
         {
-            Header = "FILTERS",
+            Header = "Filters",
             IsExpanded = false,
             Foreground = TerminalText,
             Background = TerminalPanel,
@@ -383,6 +436,7 @@ public partial class MainWindow
         _liveDropTypeFilter.SelectionChanged += async (_, _) =>
         {
             if (_restoringLiveDropFilters) return;
+            QueueLiveDropPreferenceSave();
             UpdateLiveDropVisibleRows();
             UpdateLiveDropScopeStatus();
             if (_liveDropScope == "UGC" && _liveDropPage?.IsVisible == true)
@@ -395,7 +449,7 @@ public partial class MainWindow
             Margin = new Thickness(8, 0, 0, 0),
             ToolTip = "Price uses verified creator price or Official resale ask. Stock uses remaining original units, not percentage."
         };
-        foreach (var option in new[] { "Best matches", "Lowest price", "Highest price", "Least stock", "Name A–Z", "Most stock" })
+        foreach (var option in LiveDropBaseSorts)
             _liveDropSort.Items.Add(option);
         _liveDropSort.SelectedIndex = 0;
         _liveDropSort.SelectionChanged += (_, _) => ApplyLiveDropSort();
@@ -413,7 +467,7 @@ public partial class MainWindow
         })
             _ugcMaximumPrice.Items.Add(option);
         _ugcMaximumPrice.SelectedIndex = 0;
-        _ugcMaximumPrice.SelectionChanged += (_, _) => UpdateLiveDropVisibleRows();
+        _ugcMaximumPrice.SelectionChanged += (_, _) => { QueueLiveDropPreferenceSave(); UpdateLiveDropVisibleRows(); };
         filterPanel.Children.Add(_ugcMaximumPrice);
 
         _ugcStockFilter = new ComboBox
@@ -425,7 +479,7 @@ public partial class MainWindow
         foreach (var option in new[] { "All in stock", "≤ 10 left", "≤ 50 left", "≤ 100 left" })
             _ugcStockFilter.Items.Add(option);
         _ugcStockFilter.SelectedIndex = 0;
-        _ugcStockFilter.SelectionChanged += (_, _) => UpdateLiveDropVisibleRows();
+        _ugcStockFilter.SelectionChanged += (_, _) => { QueueLiveDropPreferenceSave(); UpdateLiveDropVisibleRows(); };
         filterPanel.Children.Add(_ugcStockFilter);
 
         _ugcShowEarlier = new CheckBox
@@ -437,8 +491,8 @@ public partial class MainWindow
             Margin = new Thickness(12, 0, 0, 0),
             ToolTip = "Show more affordable listings with verified creator stock. Price, age, and anti-repricing rules still apply."
         };
-        _ugcShowEarlier.Checked += (_, _) => UpdateLiveDropVisibleRows();
-        _ugcShowEarlier.Unchecked += (_, _) => UpdateLiveDropVisibleRows();
+        _ugcShowEarlier.Checked += (_, _) => { QueueLiveDropPreferenceSave(); UpdateLiveDropVisibleRows(); };
+        _ugcShowEarlier.Unchecked += (_, _) => { QueueLiveDropPreferenceSave(); UpdateLiveDropVisibleRows(); };
         filterPanel.Children.Add(_ugcShowEarlier);
 
         _ugcCategoryMultiplier = new ComboBox
@@ -475,13 +529,13 @@ public partial class MainWindow
             Margin = new Thickness(12, 0, 0, 0),
             ToolTip = "Requires independent investment evidence. Research-only bundles are excluded."
         };
-        _liveDropOnlyOpportunities.Checked += (_, _) => UpdateLiveDropVisibleRows();
-        _liveDropOnlyOpportunities.Unchecked += (_, _) => UpdateLiveDropVisibleRows();
+        _liveDropOnlyOpportunities.Checked += (_, _) => { QueueLiveDropPreferenceSave(); UpdateLiveDropVisibleRows(); };
+        _liveDropOnlyOpportunities.Unchecked += (_, _) => { QueueLiveDropPreferenceSave(); UpdateLiveDropVisibleRows(); };
         filterPanel.Children.Add(_liveDropOnlyOpportunities);
 
         var refresh = new Button
         {
-            Content = "REFRESH",
+            Content = "Refresh",
             Style = (Style)FindResource("SecondaryButtonStyle"),
             Margin = new Thickness(12, 0, 0, 0),
             Padding = new Thickness(12, 5, 12, 5)
@@ -499,6 +553,20 @@ public partial class MainWindow
             Margin = new Thickness(12, 0, 0, 0)
         };
         toolbar.Children.Add(_liveDropCount);
+        _liveDropDetailsToggle = new Button
+        {
+            Content = "Hide details", Style = (Style)FindResource("SecondaryButtonStyle"),
+            Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 5, 10, 5)
+        };
+        _liveDropDetailsToggle.Click += (_, _) =>
+        {
+            if (_liveDropDetailsVisible && _liveDropDetailsColumn is not null)
+                _liveDropDetailsWidth = ValidLiveDropDimension(_liveDropDetailsColumn.ActualWidth, 240, 440, 300);
+            _liveDropDetailsVisible = !_liveDropDetailsVisible;
+            ApplyLiveDropDetailsVisibility();
+            QueueLiveDropPreferenceSave();
+        };
+        toolbar.Children.Add(_liveDropDetailsToggle);
 
         _ugcCheckFeedback = new TextBlock
         {
@@ -510,8 +578,20 @@ public partial class MainWindow
 
         var body = new Grid();
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(315) });
+        _liveDropSplitterColumn = new ColumnDefinition { Width = new GridLength(8) };
+        _liveDropDetailsColumn = new ColumnDefinition { Width = new GridLength(_liveDropDetailsWidth), MinWidth = 240, MaxWidth = 440 };
+        body.ColumnDefinitions.Add(_liveDropSplitterColumn);
+        body.ColumnDefinitions.Add(_liveDropDetailsColumn);
+        _liveDropSplitter = new GridSplitter { Width = 8, HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch, Background = Brushes.Transparent,
+            ResizeDirection = GridResizeDirection.Columns, ResizeBehavior = GridResizeBehavior.PreviousAndNext };
+        Grid.SetColumn(_liveDropSplitter, 1);
+        body.Children.Add(_liveDropSplitter);
+        _liveDropSplitter.DragCompleted += (_, _) =>
+        {
+            _liveDropDetailsWidth = ValidLiveDropDimension(_liveDropDetailsColumn.ActualWidth, 240, 440, 300);
+            QueueLiveDropPreferenceSave();
+        };
         Grid.SetRow(body, 3);
         root.Children.Add(body);
 
@@ -530,9 +610,10 @@ public partial class MainWindow
         };
         _liveDropGrid.Sorting += (_, e) =>
         {
-            if (!IsLiveDropStockColumn(e.Column)) return;
+            var option = LiveDropHeaderSortOption(e.Column.SortMemberPath,
+                e.Column.SortDirection == ListSortDirection.Ascending);
+            if (option is null) { e.Handled = true; return; }
             e.Handled = true;
-            var option = e.Column.SortDirection == ListSortDirection.Ascending ? "Most stock" : "Least stock";
             // Keep the dropdown and column arrow in sync across refreshes and tab changes.
             if (_liveDropSort is not null && !Equals(_liveDropSort.SelectedItem, option))
                 _liveDropSort.SelectedItem = option;
@@ -540,8 +621,10 @@ public partial class MainWindow
                 ApplyLiveDropSort();
         };
         tableBorder.Child = _liveDropGrid;
+        _liveDropGrid.ContextMenu = BuildLiveDropContextMenu(_liveDropGrid);
 
         var inspector = MakePanel();
+        _liveDropInspector = inspector;
         Grid.SetColumn(inspector, 2);
         body.Children.Add(inspector);
         var scroll = new ScrollViewer
@@ -554,15 +637,15 @@ public partial class MainWindow
         scroll.Content = details;
         details.Children.Add(new TextBlock
         {
-            Text = "ITEM DETAILS",
+            Text = "Item details",
             Foreground = TerminalMuted,
-            FontSize = 9,
+            FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 10)
         });
         var imageFrame = new Border
         {
-            Width = 192, Height = 192,
+            Width = 156, Height = 156,
             Background = TerminalPanel,
             BorderBrush = TerminalBorder,
             BorderThickness = new Thickness(1),
@@ -590,13 +673,24 @@ public partial class MainWindow
 
         _liveDropInspectorTitle = LiveDropDetail(details, 15, true);
         _liveDropInspectorTitle.Text = "Select an item";
-        _liveDropInspectorMeta = LiveDropDetail(details, 10);
-        _liveDropInspectorPrices = LiveDropDetail(details, 11);
-        _liveDropInspectorEvidence = LiveDropDetail(details, 10);
+        _liveDropInspectorMeta = LiveDropDetail(details, 12);
+        _liveDropInspectorPrices = LiveDropDetail(details, 13);
+        _liveDropInspectorEvidence = LiveDropDetail(details, 12);
+        _liveDropRecheckButton = new Button
+        {
+            Content = "Recheck stock", Style = (Style)FindResource("SecondaryButtonStyle"),
+            IsEnabled = false, Margin = new Thickness(0, 12, 0, 0)
+        };
+        _liveDropRecheckButton.Click += async (_, _) =>
+        {
+            if (_liveDropGrid?.SelectedItem is LiveDropRow { Ugc: not null } row)
+                await RequestLiveDropStockCheckAsync(row.Id, fromLink: false);
+        };
+        details.Children.Add(_liveDropRecheckButton);
 
         _liveDropOpenButton = new Button
         {
-            Content = "OPEN ON ROBLOX",
+            Content = "Open on Roblox",
             Style = (Style)FindResource("SecondaryButtonStyle"),
             IsEnabled = false,
             Margin = new Thickness(0, 16, 0, 0)
@@ -606,7 +700,7 @@ public partial class MainWindow
 
         _liveDropTrackButton = new Button
         {
-            Content = "TRACK",
+            Content = "Track resale price",
             ToolTip = "Set a resale price alert in My Items.",
             Style = (Style)FindResource("SecondaryButtonStyle"),
             IsEnabled = false,
@@ -652,22 +746,24 @@ public partial class MainWindow
         name.SetBinding(TextBlock.TextProperty, new Binding(nameof(LiveDropRow.Name)));
         name.SetValue(TextBlock.ForegroundProperty, TerminalText);
         name.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
-        name.SetValue(TextBlock.FontSizeProperty, 10.3d);
+        name.SetValue(TextBlock.FontSizeProperty, 12d);
         name.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
         name.SetValue(FrameworkElement.MaxWidthProperty, 240d);
         identity.AppendChild(name);
 
         var subtitle = new FrameworkElementFactory(typeof(TextBlock));
-        subtitle.SetBinding(TextBlock.TextProperty, new Binding(nameof(LiveDropRow.Identity)));
+        subtitle.SetBinding(TextBlock.TextProperty, new Binding(nameof(LiveDropRow.Category)));
         subtitle.SetValue(TextBlock.ForegroundProperty, TerminalMuted);
-        subtitle.SetValue(TextBlock.FontSizeProperty, 9d);
+        subtitle.SetValue(TextBlock.FontSizeProperty, 11d);
         subtitle.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 4, 0, 0));
         identity.AppendChild(subtitle);
         root.AppendChild(identity);
 
         return new DataGridTemplateColumn
         {
-            Header = "ITEM",
+            Header = "Item",
+            SortMemberPath = nameof(LiveDropRow.Name),
+            CanUserSort = true,
             CellTemplate = new DataTemplate { VisualTree = root },
             Width = new DataGridLength(2.5, DataGridLengthUnitType.Star),
             MinWidth = 195
@@ -682,6 +778,7 @@ public partial class MainWindow
             IsReadOnly = true,
             EnableRowVirtualization = true,
             RowHeight = 54,
+            FontSize = 12,
             Background = Brushes.Transparent,
             Foreground = TerminalText,
             HeadersVisibility = DataGridHeadersVisibility.Column,
@@ -696,7 +793,14 @@ public partial class MainWindow
 
     internal static DataGridTextColumn CreateLiveDropStockColumn()
     {
-        var column = LiveDropColumn("STOCK LEFT", nameof(LiveDropRow.StockLeft), 1.08);
+        var column = LiveDropColumn("Stock left", nameof(LiveDropRow.StockLeft), 1.08);
+        var text = new Style(typeof(TextBlock));
+        text.Setters.Add(new Setter(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center));
+        text.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new Binding(nameof(LiveDropRow.StockFreshness))));
+        var urgent = new DataTrigger { Binding = new Binding(nameof(LiveDropRow.HasUrgentStock)), Value = true };
+        urgent.Setters.Add(new Setter(TextBlock.ForegroundProperty, TerminalAmber));
+        text.Triggers.Add(urgent);
+        column.ElementStyle = text;
         column.SortMemberPath = nameof(LiveDropRow.SortStockLow);
         column.CanUserSort = true;
         return column;
@@ -743,10 +847,11 @@ public partial class MainWindow
                     : null;
     }
 
-    private static DataGridTextColumn LiveDropColumn(string title, string path, double proportion) => new()
+    private static DataGridTextColumn LiveDropColumn(string title, string path, double proportion, string? sort = null) => new()
     {
         Header = title,
         Binding = new Binding(path),
+        SortMemberPath = sort ?? path,
         Width = new DataGridLength(proportion, DataGridLengthUnitType.Star),
         MinWidth = title == "ITEM" ? 170 : 65
     };
@@ -781,6 +886,8 @@ public partial class MainWindow
     private void RebuildLiveDropRows()
     {
         var prior = _liveDropGrid?.SelectedItem as LiveDropRow;
+        var scroller = FindLiveDropScrollViewer(_liveDropGrid);
+        var offset = scroller?.VerticalOffset ?? 0;
         var now = DateTimeOffset.UtcNow;
         var all = _hunterRows.Select(x => FromUgc(x, now))
             .Concat(_officialRows.Select(FromOfficial))
@@ -803,6 +910,8 @@ public partial class MainWindow
             if (_liveDropGrid.SelectedItem is null)
                 _liveDropGrid.SelectedItem = _liveDropView?.Cast<object>().FirstOrDefault();
         }
+        if (scroller is not null && offset > 0)
+            scroller.ScrollToVerticalOffset(offset);
         UpdateLiveDropInspector();
     }
 
@@ -976,6 +1085,7 @@ public partial class MainWindow
     {
         if (_restoringLiveDropFilters || _liveDropView is null) return;
         var option = _liveDropSort?.SelectedItem?.ToString() ?? "Best matches";
+        QueueLiveDropPreferenceSave();
         if (_liveDropScope == "UGC" && option is "Least stock" or "Most stock")
         {
             // Explicit stock sorting is strictly by remaining count, even
@@ -983,6 +1093,7 @@ public partial class MainWindow
             ApplyLiveDropStockSort(_liveDropView, _liveDropGrid, option == "Most stock");
             return;
         }
+        if (TryApplyLiveDropExplicitSort(_liveDropView, _liveDropGrid, option)) return;
         if (_liveDropGrid is not null)
             foreach (var column in _liveDropGrid.Columns) column.SortDirection = null;
         _liveDropView.SortDescriptions.Clear();
@@ -1051,20 +1162,30 @@ public partial class MainWindow
     {
         if (_liveDropScope != "UGC" || _liveDropSearch is null ||
             !ItemInputParser.TryParseAsset(_liveDropSearch.Text, out var itemKey, out _)) return;
-        _lastRequestedUgcAsset = itemKey.Id;
+        await RequestLiveDropStockCheckAsync(itemKey.Id, fromLink: true);
+    }
+
+    private async Task RequestLiveDropStockCheckAsync(long assetId, bool fromLink)
+    {
+        if (_liveDropScope != "UGC" || assetId <= 0) return;
+        _liveDropManualCheck = !fromLink;
+        _lastRequestedUgcAsset = assetId;
         _lastUgcLinkRequestedAt = DateTimeOffset.UtcNow;
         _lastUgcDirectCheck = null;
         _lastUgcDirectCandidate = null;
-        _services.UgcHunterService.PrioritizeAsset(itemKey.Id);
-        _liveDropSearch.Text = itemKey.Id.ToString(CultureInfo.InvariantCulture);
+        _services.UgcHunterService.PrioritizeAsset(assetId);
+        if (fromLink && _liveDropSearch is not null)
+            _liveDropSearch.Text = assetId.ToString(CultureInfo.InvariantCulture);
         UpdateLiveDropVisibleRows();
         // The shared schedule coalesces this with background work and honors cooldowns.
         await RefreshHunterAsync(silent: true);
     }
 
-    private void UpdateLiveDropVisibleRows()
+    private void UpdateLiveDropVisibleRows(bool preserveScroll = false)
     {
         if (_restoringLiveDropFilters) return;
+        var scroller = preserveScroll ? FindLiveDropScrollViewer(_liveDropGrid) : null;
+        var scrollOffset = scroller?.VerticalOffset ?? 0;
         if (_ugcCheckLink is not null)
             _ugcCheckLink.IsEnabled = _liveDropScope == "UGC" && _liveDropSearch is not null &&
                 ItemInputParser.TryParseAsset(_liveDropSearch.Text, out _, out _);
@@ -1077,12 +1198,14 @@ public partial class MainWindow
                 _liveDropGrid.SelectedItem = visibleItems.FirstOrDefault();
             UpdateLiveDropInspector();
         }
+        if (scroller is not null && scrollOffset > 0)
+            scroller.ScrollToVerticalOffset(scrollOffset);
         var checkingLink = _liveDropScope == "UGC" && _lastRequestedUgcAsset > 0 &&
-            string.Equals(_liveDropSearch?.Text.Trim(), _lastRequestedUgcAsset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            (_liveDropManualCheck || string.Equals(_liveDropSearch?.Text.Trim(), _lastRequestedUgcAsset.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal));
         if (_ugcCheckFeedback is not null)
         {
             _ugcCheckFeedback.Visibility = checkingLink ? Visibility.Visible : Visibility.Collapsed;
-            _ugcCheckFeedback.Text = checkingLink ? ExplainUgcDirectCheck(_liveDropView?.Cast<LiveDropRow>().Any(x =>
+            _ugcCheckFeedback.Text = checkingLink ? (_liveDropManualCheck ? $"Item {_lastRequestedUgcAsset}: " : "") + ExplainUgcDirectCheck(_liveDropView?.Cast<LiveDropRow>().Any(x =>
                 x.Ugc is not null && x.Id == _lastRequestedUgcAsset) == true) : "";
         }
         if (_liveDropCount is not null)
@@ -1171,6 +1294,13 @@ public partial class MainWindow
                 : row.IsBundle ? "Research-only bundle. Cannot be tracked."
                 : row.Ugc is { MeetsScannerStockAndAge: false } ? "Original stock verified · Under 50% sold."
                 : row.PrimaryVerified ? "Original stock verified." : "";
+        if (_liveDropInspectorEvidence is not null && row?.StockVerifiedAt is not null)
+            _liveDropInspectorEvidence.Text += "\n" + row.StockFreshness;
+        if (_liveDropRecheckButton is not null)
+        {
+            _liveDropRecheckButton.Visibility = row?.Ugc is not null ? Visibility.Visible : Visibility.Collapsed;
+            _liveDropRecheckButton.IsEnabled = row?.Ugc is not null;
+        }
         if (_liveDropOpenButton is not null) _liveDropOpenButton.IsEnabled = row is not null;
         if (_liveDropTrackButton is not null)
         {

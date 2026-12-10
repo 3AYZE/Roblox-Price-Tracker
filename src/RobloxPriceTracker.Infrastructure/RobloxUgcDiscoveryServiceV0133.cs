@@ -58,12 +58,16 @@ public sealed record RobloxUgcCatalogCandidate(
 
 public sealed record UgcDirectCheck(bool InAutomaticSelection, string Verification);
 
+public sealed record UgcScanActivity(bool SavedStockPass, int Candidates, int VerifiedStock,
+    int Pages, int NewIds, int RepeatHits, int SuppressedHits, bool UsedCache);
+
 public sealed record RobloxUgcDiscoveryResult(
     IReadOnlyList<RobloxUgcCatalogCandidate> Items,
     int DiscoveredCount,
     int HydratedCount)
 {
     public bool IsPartial { get; init; }
+    public UgcScanActivity? Activity { get; init; }
     public IReadOnlyDictionary<long, UgcDirectCheck> DirectChecks { get; init; } = new Dictionary<long, UgcDirectCheck>();
     public IReadOnlyList<long> InvalidatedAssetIds { get; init; } = Array.Empty<long>();
 }
@@ -111,7 +115,15 @@ public sealed class RobloxUgcDiscoveryService
         public double CompositeScore => Score + Math.Max(0, FeedHits - 1) * 18d + OfferHint * 105d;
     }
 
-    private sealed record DiscoveryIdSet(long[] Ids, int FeedsUsed, int PagesUsed, bool FromCache, bool IsPartial);
+    private sealed record DiscoveryIdSet(long[] Ids, int FeedsUsed, int PagesUsed, bool FromCache, bool IsPartial)
+    {
+        public int NewIds { get; init; }
+        public int RepeatHits { get; init; }
+        public int SuppressedHits { get; init; }
+        public UgcScanActivity Activity(int verified) => new(false, Ids.Length, verified,
+            FromCache ? 0 : PagesUsed, FromCache ? 0 : NewIds, FromCache ? 0 : RepeatHits,
+            FromCache ? 0 : SuppressedHits, FromCache);
+    }
     private sealed record FeedResume(Uri Endpoint, string Cursor, int PageIndex, DateTimeOffset StartedAt, bool RefreshHead = false);
     private readonly Dictionary<string, FeedResume> _feedResumes = new(StringComparer.Ordinal);
     private readonly HashSet<Uri> _unsupportedCategoryRoutes = new();
@@ -195,11 +207,7 @@ public sealed class RobloxUgcDiscoveryService
                     Uri.EscapeDataString(keyword);
                 // Use search prices only to discover affordable candidates.
                 // The authoritative Marketplace quote still decides what appears.
-                var ceiling = keyword switch
-                {
-                    "Hat" => 95, "Hair" => 65, "Face" or "Neck" or "Shoulder" => 55,
-                    "Back" => 140, "Emote" => 50, _ => 0
-                };
+                var ceiling = UgcCategoryPriceRegistry.SearchCeiling(keyword) ?? 0;
                 var sort = ceiling > 0 ? "&MaxPrice=" + ceiling + "&SortType=2&SortAggregation=4" : "&SortType=3";
                 var keywordFeed = new Uri(query + sort);
                 var typed = keyword switch
@@ -351,7 +359,8 @@ public sealed class RobloxUgcDiscoveryService
         _logger.Info($"UGC saved-stock recheck: {rows.Length} requested, {active.Count} verified, " +
             $"{withdrawn.Count} withdrawn or repriced, {rows.Length - active.Count - withdrawn.Count} unresolved.");
         return new RobloxUgcDiscoveryResult(active, rows.Length, 0)
-        { IsPartial = partial, InvalidatedAssetIds = withdrawn.ToArray() };
+        { IsPartial = partial, InvalidatedAssetIds = withdrawn.ToArray(),
+            Activity = new(true, rows.Length, active.Count, 0, 0, 0, 0, false) };
     }
 
     public async Task<RobloxUgcDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken = default,
@@ -510,7 +519,7 @@ public sealed class RobloxUgcDiscoveryService
         {
             _logger.Info("UGC Hunter discovery returned no UGC Collectible asset IDs.");
             return new RobloxUgcDiscoveryResult(Array.Empty<RobloxUgcCatalogCandidate>(), 0, 0)
-            { IsPartial = discovery.IsPartial };
+            { IsPartial = discovery.IsPartial, Activity = discovery.Activity(0) };
         }
 
         if (_progressPath is not null)
@@ -672,7 +681,8 @@ public sealed class RobloxUgcDiscoveryService
             }
         }
         return new RobloxUgcDiscoveryResult(candidates, discovery.Ids.Length, hydratedRows)
-        { IsPartial = isPartial, InvalidatedAssetIds = invalidatedAssetIds.ToArray(), DirectChecks = checks };
+        { IsPartial = isPartial, InvalidatedAssetIds = invalidatedAssetIds.ToArray(), DirectChecks = checks,
+            Activity = discovery.Activity(candidates.Count(x => x.PrimaryMarketVerified)) };
     }
 
     private long[] ReserveOfferRechecks(IReadOnlySet<long> automatic, IReadOnlyList<long> priority, int budget)
@@ -809,6 +819,7 @@ public sealed class RobloxUgcDiscoveryService
         var now = _clock.GetUtcNow();
         var newIds = new HashSet<long>();
         var duplicateHits = 0;
+        var suppressedHits = 0;
         var requestedFeeds = new HashSet<string>(StringComparer.Ordinal);
 
         for (var feedIndex = 0; feedIndex < feeds.Count; feedIndex++)
@@ -922,7 +933,7 @@ public sealed class RobloxUgcDiscoveryService
                             // Recently verified IDs belong to the stock
                             // monitor, not the ordinary discovery batch.
                             // Failed checks are never suppressed by this gate.
-                            if (!_discoveryMemory.IsDue(id, now)) continue;
+                            if (!_discoveryMemory.IsDue(id, now)) { suppressedHits++; continue; }
                         }
                         if (pageHits[rowIndex].AssetType > 0)
                             assetTypes[id] = pageHits[rowIndex].AssetType;
@@ -1049,7 +1060,8 @@ public sealed class RobloxUgcDiscoveryService
                     signals.TryGetValue(id, out var signal) ? Math.Max(0, signal.OfferHint) : 0, _clock.GetUtcNow())).ToArray();
         }
         return new DiscoveryIdSet(selected, feedsUsed, pagesUsed, FromCache: false,
-            IsPartial: firstFailure is not null || discoveryRateLimited);
+            IsPartial: firstFailure is not null || discoveryRateLimited)
+        { NewIds = newIds.Count, RepeatHits = duplicateHits, SuppressedHits = suppressedHits };
     }
 
     private static string TypeCounts(IEnumerable<RobloxUgcCatalogCandidate> rows) =>

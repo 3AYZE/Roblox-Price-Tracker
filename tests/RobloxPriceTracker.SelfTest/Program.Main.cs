@@ -61,6 +61,7 @@ internal static partial class Program
             ("UGC list counts distinguish offscreen matches from filtered listings", TestUgcListCountsAsync),
             ("UGC buying opportunities require verified scarcity, sales and net profit", TestUgcQualifiedOpportunityRequiresIndependentEvidenceAsync),
             ("UGC category entry ceilings are strict and category-specific", TestUgcCategoryEntryPricesAsync),
+            ("UGC category registry agrees across discovery, configuration and scanner; reclassification preserves price anchor", TestUgcCategoryRegistryAsync),
             ("Dominus Rex 95 to 249 creator repricing blocks buys despite integrity PASS", TestUgcRepricingBlocksBuyIndependentlyAsync),
             ("UGC entry checks require primary evidence and trusted material benchmarks", TestUgcEntryPriceEvidenceAndMaterialsAsync),
             ("UGC small creator repricing and affordable low-stock research", TestUgcAffordableLowStockAndSmallRepricingAsync),

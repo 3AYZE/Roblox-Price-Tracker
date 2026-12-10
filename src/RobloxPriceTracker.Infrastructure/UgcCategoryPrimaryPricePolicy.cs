@@ -56,15 +56,7 @@ public static class UgcCategoryPrimaryPricePolicy
     // Research benchmarks are historical observations, NOT official/dynamic floors.
     // Do not feed them to ROI scoring, item verification, or price-distortion gates.
     public static int? October2026TypicalOriginalReference(int assetType, string materialClass) =>
-        (assetType, materialClass) switch
-        {
-            (8, Standard) => 95,
-            (41, Standard) => 65,
-            (42 or 43 or 44, Standard) => 55,
-            (46, Standard) => 140,
-            (61, Standard) => 50,
-            _ => null
-        };
+        materialClass == Standard ? UgcCategoryPriceRegistry.StandardCeiling(assetType) : null;
 
     // Discovery-only visual hints: no item is "confirmed emissive" or "confirmed
     // dance" solely from a title. These never affect a price floor.

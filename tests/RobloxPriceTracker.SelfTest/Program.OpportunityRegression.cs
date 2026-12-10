@@ -67,12 +67,14 @@ internal static partial class Program
 
         AssertCeiling(8, 95);    // Hat
         AssertCeiling(41, 65);   // Hair
-        AssertCeiling(42, 55);   // Face
+        AssertCeiling(42, 95);   // Face
+        AssertCeiling(45, 55);   // Front
         AssertCeiling(46, 140);  // Back
+        AssertCeiling(47, 65);   // Waist
         AssertCeiling(61, 50);   // Emote
         // No trusted reference for an unsupported category, so never a live listing.
         AssertTrue(!UgcCategoryBuyingPricePolicy.IsLiveScannerListing(
-            UgcCategoryBuyingPricePolicy.Good, 55, 55, false, null, 47, "STANDARD"));
+            UgcCategoryBuyingPricePolicy.Good, 55, 55, false, null, 64, "STANDARD"));
         return Task.CompletedTask;
     }
 

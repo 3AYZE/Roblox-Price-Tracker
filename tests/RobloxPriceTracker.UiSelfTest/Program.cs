@@ -18,6 +18,7 @@ internal static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         TestRestoredIndex();
         TestStockSortAndItemHitTargets();
+        TestPolishedUiPreferences();
         var grid = MainWindow.CreateLiveDropGrid();
         grid.Columns.Add(new DataGridTextColumn { Header = "Item", Binding = new Binding(nameof(LiveDropRow.Name)) });
         var fixture = Enumerable.Range(1, 27).Select(id => new LiveDropRow { Id = id, Name = $"Fixture {id}" }).ToArray();
@@ -111,6 +112,49 @@ internal static class Program
             Console.WriteLine("PASS UGC WPF stock sorting and navigation: numeric ascending/descending, unknown last, safe header/scrollbar/stock-cell hit targets.");
         }
         finally { host.Close(); }
+    }
+
+    private static void TestPolishedUiPreferences()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "rpt-ui-prefs-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var store = new AppSettingsStore(Path.Combine(folder, "settings.json"));
+            var original = new AppSettings { UgcCategorySearchSlots = 4, LiveDropUi = new(
+                new(2, 5, false, true, 1, 3, [340, 110, 125]), new(1, 8),
+                false, 280, 1320, 800, true) };
+            store.SaveAsync(original).GetAwaiter().GetResult();
+            var restored = store.LoadAsync().GetAwaiter().GetResult();
+            Require(restored.UgcCategorySearchSlots == 4 && restored.LiveDropUi?.Ugc?.Sort == 5 &&
+                restored.LiveDropUi.Ugc.MaximumStock == 3 && restored.LiveDropUi.Official?.Sort == 8 &&
+                restored.LiveDropUi.Ugc.ColumnWidths?.SequenceEqual(new double[] { 340, 110, 125 }) == true &&
+                !restored.LiveDropUi.DetailsVisible && restored.LiveDropUi.Maximized,
+                "UI preferences roundtrip without replacing scanner settings.");
+            Require(MainWindow.ValidLiveDropDimension(double.NaN, 240, 440, 300) == 300 &&
+                MainWindow.ValidLiveDropDimension(99999, 240, 440, 300) == 440,
+                "Invalid saved dimensions are clamped.");
+            var old = new AppSettingsStore(Path.Combine(folder, "old-settings.json"));
+            File.WriteAllText(Path.Combine(folder, "old-settings.json"), "{\"UgcCategorySearchSlots\":2}");
+            var oldSettings = old.LoadAsync().GetAwaiter().GetResult();
+            Require(oldSettings.LiveDropUi is null && oldSettings.UgcCategorySearchSlots == 2, "Legacy settings remain readable.");
+            var rows = new[] {
+                new LiveDropRow { Id = 1, Name = "Zeta", QuotedPrice = 95 },
+                new LiveDropRow { Id = 2, Name = "Alpha", QuotedPrice = 9 },
+                new LiveDropRow { Id = 3, Name = "Unknown" },
+                new LiveDropRow { Id = 4, Name = "Beta", QuotedPrice = 100 }
+            };
+            var view = new ListCollectionView(rows);
+            Require(MainWindow.TryApplyLiveDropExplicitSort(view, null, "Lowest price") &&
+                view.Cast<LiveDropRow>().Select(x => x.Id).SequenceEqual(new long[] { 2, 1, 4, 3 }), "Numeric price ascending.");
+            Require(MainWindow.TryApplyLiveDropExplicitSort(view, null, "Highest price") &&
+                view.Cast<LiveDropRow>().Select(x => x.Id).SequenceEqual(new long[] { 4, 1, 2, 3 }), "Numeric price descending; missing last.");
+            Require(MainWindow.LiveDropHeaderSortOption(nameof(LiveDropRow.SortRapLow), true) == "Highest RAP" &&
+                MainWindow.LiveDropHeaderSortOption(nameof(LiveDropRow.SortSalesLow), false) == "Fewest sales",
+                "Official data column header mapping uses numeric sorts.");
+            Console.WriteLine("PASS UGC WPF preferences: scoped filters and widths roundtrip; numeric price sorting and header mappings.");
+        }
+        finally { Directory.Delete(folder, true); }
     }
 
     private static void TestRestoredIndex()

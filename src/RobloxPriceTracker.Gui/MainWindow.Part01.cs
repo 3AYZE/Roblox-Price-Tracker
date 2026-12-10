@@ -55,6 +55,7 @@ public partial class MainWindow : Window
         ConfigureIntelligenceUi();
         InitializeOfficialLimitedUi();
         ConfigureLiveDropUi();
+        RestoreLiveDropWindowPreferences();
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
@@ -110,6 +111,7 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
+        SaveLiveDropPreferencesOnClose();
         if (!_allowExit && _services.Settings.MinimizeToTrayOnClose)
         {
             e.Cancel = true;
