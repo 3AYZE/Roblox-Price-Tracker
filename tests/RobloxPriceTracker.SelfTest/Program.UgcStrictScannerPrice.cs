@@ -23,7 +23,9 @@ internal static partial class Program
         AssertTrue(!Show(good, 95, 95, 65)); // increase still within category limit
         AssertTrue(Show(good, 95, 95));
         AssertTrue(Show(review, 65, 65, type: 41, material: "UNKNOWN"));
-        AssertTrue(!Show(good, 65, 65, type: 47)); // no trusted category reference
+        AssertTrue(Show(good, 65, 65, type: 47));
+        AssertTrue(!Show(good, 66, 100, type: 47));
+        AssertTrue(!Show(good, 65, 65, type: 64)); // no trusted category reference
         AssertTrue(!Show(review, 295, null, material: "PBR"));
         AssertTrue(Show(good, 200, 200, material: "PBR"));
         AssertTrue(!Show(good, 200, 200, historicalLow: 95, material: "PBR"));

@@ -207,11 +207,7 @@ public sealed class RobloxUgcDiscoveryService
                     Uri.EscapeDataString(keyword);
                 // Use search prices only to discover affordable candidates.
                 // The authoritative Marketplace quote still decides what appears.
-                var ceiling = keyword switch
-                {
-                    "Hat" => 95, "Hair" => 65, "Face" or "Neck" or "Shoulder" => 55,
-                    "Back" => 140, "Emote" => 50, _ => 0
-                };
+                var ceiling = UgcCategoryPriceRegistry.SearchCeiling(keyword) ?? 0;
                 var sort = ceiling > 0 ? "&MaxPrice=" + ceiling + "&SortType=2&SortAggregation=4" : "&SortType=3";
                 var keywordFeed = new Uri(query + sort);
                 var typed = keyword switch

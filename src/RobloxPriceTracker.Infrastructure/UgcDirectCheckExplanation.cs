@@ -11,6 +11,8 @@ public static class UgcDirectCheckExplanation
                 return $"Creator raised the price from {old:N0} to {price:N0} R$.";
             if (ceiling is { } limit && price > limit)
                 return $"Creator price is {price:N0} R$; category cap is {limit:N0} R$.";
+            if (ceiling is null)
+                return "No trusted category/material buying ceiling. Research only; not eligible for the affordable scanner.";
             return "Creator price did not pass the scanner’s buying rules.";
         }
         if (!UgcActiveStockPolicy.IsWithinScannerAge(createdAt, now))

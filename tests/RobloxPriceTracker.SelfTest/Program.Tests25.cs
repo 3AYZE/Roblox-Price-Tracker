@@ -18,7 +18,10 @@ internal static partial class Program
         AssertEqual(95, Check(8, 249).CeilingRobux);
         AssertEqual(UgcCategoryBuyingPricePolicy.Good, Check(41, 65).Classification);
         AssertEqual(UgcCategoryBuyingPricePolicy.Above, Check(41, 66).Classification);
-        foreach (var type in new[] { 42, 43, 44 })
+        AssertEqual(95, Check(42, 95).CeilingRobux);
+        AssertEqual(UgcCategoryBuyingPricePolicy.Good, Check(42, 95).Classification);
+        AssertEqual(UgcCategoryBuyingPricePolicy.Above, Check(42, 96).Classification);
+        foreach (var type in new[] { 43, 44, 45 })
         {
             AssertEqual(55, Check(type, 55).CeilingRobux);
             AssertEqual(UgcCategoryBuyingPricePolicy.Good, Check(type, 55).Classification);
@@ -28,13 +31,18 @@ internal static partial class Program
         AssertEqual(UgcCategoryBuyingPricePolicy.Above, Check(46, 141).Classification);
         AssertEqual(50, Check(61, 50).CeilingRobux);
         AssertEqual(UgcCategoryBuyingPricePolicy.Above, Check(61, 51).Classification);
-        foreach (var type in new[] { 45, 47, 64, 65, 66, 67, 68, 69, 70, 71, 72, 76, 77, 79, 88, 89, 90 })
+        AssertEqual(65, Check(47, 65).CeilingRobux);
+        AssertEqual(UgcCategoryBuyingPricePolicy.Good, Check(47, 65).Classification);
+        AssertEqual(UgcCategoryBuyingPricePolicy.Above, Check(47, 66).Classification);
+        foreach (var type in new[] { 64, 65, 66, 67, 68, 69, 70, 71, 72, 76, 77, 79, 88, 89, 90 })
             AssertEqual(UgcCategoryBuyingPricePolicy.Insufficient, Check(type, 1).Classification);
 
-        AssertEqual(55, UgcCategoryPrimaryPricePolicy.October2026TypicalOriginalReference(
+        AssertEqual(95, UgcCategoryPrimaryPricePolicy.October2026TypicalOriginalReference(
             42, UgcCategoryPrimaryPricePolicy.Standard));
+        AssertEqual(65, UgcCategoryPrimaryPricePolicy.October2026TypicalOriginalReference(
+            47, UgcCategoryPrimaryPricePolicy.Standard));
         AssertTrue(UgcCategoryPrimaryPricePolicy.October2026TypicalOriginalReference(
-            47, UgcCategoryPrimaryPricePolicy.Standard) is null);
+            64, UgcCategoryPrimaryPricePolicy.Standard) is null);
         return Task.CompletedTask;
     }
 
@@ -71,8 +79,7 @@ internal static partial class Program
             original with { Source = "RobloxRegionalDisplay" },
             original with { Source = "RobloxResaleAsk" },
             original with { CreatorId = 901 },
-            original with { AssetType = 41 },
-            original with { ObservedAtUtc = now }
+             original with { ObservedAtUtc = now }
         };
         var unproven = UgcCategoryBuyingPricePolicy.Evaluate(current, "STANDARD", otherEvidence);
         AssertEqual(UgcCategoryBuyingPricePolicy.Above, unproven.Classification);

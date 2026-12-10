@@ -29,13 +29,15 @@ public static class UgcCategoryBuyingPricePolicy
     public sealed record Configuration
     {
         public string ReferencePeriod { get; init; } = "2026-10";
-        public int Hat { get; init; } = 95;
-        public int Hair { get; init; } = 65;
-        public int Face { get; init; } = 55;
-        public int Neck { get; init; } = 55;
-        public int Shoulder { get; init; } = 55;
-        public int Back { get; init; } = 140;
-        public int Emote { get; init; } = 50;
+        public int Hat { get; init; } = UgcCategoryPriceRegistry.Hat;
+        public int Hair { get; init; } = UgcCategoryPriceRegistry.Hair;
+        public int Face { get; init; } = UgcCategoryPriceRegistry.Face;
+        public int Neck { get; init; } = UgcCategoryPriceRegistry.Neck;
+        public int Shoulder { get; init; } = UgcCategoryPriceRegistry.Shoulder;
+        public int Front { get; init; } = UgcCategoryPriceRegistry.Front;
+        public int Back { get; init; } = UgcCategoryPriceRegistry.Back;
+        public int Waist { get; init; } = UgcCategoryPriceRegistry.Waist;
+        public int Emote { get; init; } = UgcCategoryPriceRegistry.Emote;
 
         // Explicit, independently reviewed benchmarks only. Empty by default;
         // a verified material flag alone is not evidence of a price premium.
@@ -44,7 +46,7 @@ public static class UgcCategoryBuyingPricePolicy
 
         public bool IsValid =>
             ReferencePeriod == "2026-10" &&
-            new[] { Hat, Hair, Face, Neck, Shoulder, Back, Emote }
+            new[] { Hat, Hair, Face, Neck, Shoulder, Front, Back, Waist, Emote }
                 .All(x => x is > 0 and <= 10000) &&
             SpecialMaterialBenchmarks is not null &&
             SpecialMaterialBenchmarks.All(x =>
@@ -100,17 +102,7 @@ public static class UgcCategoryBuyingPricePolicy
         // Missing material metadata never establishes a standard material or
         // unlocks premium pricing. The standard reference is only a conservative
         // display bound for affordable research candidates with unknown material.
-        var standardCeiling = current.AssetType switch
-        {
-            8 => (int?)rules.Hat,
-            41 => rules.Hair,
-            42 => rules.Face,
-            43 => rules.Neck,
-            44 => rules.Shoulder,
-            46 => rules.Back,
-            61 => rules.Emote,
-            _ => null
-        };
+        var standardCeiling = UgcCategoryPriceRegistry.EffectiveCeiling(current.AssetType, rules);
         int? ceiling;
         if (materialClass is UgcCategoryPrimaryPricePolicy.Standard or UgcCategoryPrimaryPricePolicy.Unknown)
             ceiling = standardCeiling;
@@ -127,7 +119,9 @@ public static class UgcCategoryBuyingPricePolicy
         var earlier = history
             .Where(p => UgcPriceIntegrityPolicy.IsVerifiedOriginal(p) &&
                         p.AssetId == current.AssetId && p.CreatorId == current.CreatorId &&
-                        p.AssetType == current.AssetType && p.ObservedAtUtc < current.ObservedAtUtc &&
+                        // Roblox can reclassify the same asset into a higher-price category.
+                        // Same verified asset and creator retain their historical price anchor.
+                        p.ObservedAtUtc < current.ObservedAtUtc &&
                         p.PrimaryPrice < current.PrimaryPrice)
             .OrderBy(p => p.PrimaryPrice)
             .ThenBy(p => p.ObservedAtUtc)
