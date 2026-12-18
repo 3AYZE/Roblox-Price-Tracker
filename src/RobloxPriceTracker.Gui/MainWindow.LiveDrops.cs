@@ -540,7 +540,7 @@ public partial class MainWindow
             Margin = new Thickness(12, 0, 0, 0),
             Padding = new Thickness(12, 5, 12, 5)
         };
-        refresh.Click += async (_, _) => await RefreshLiveDropsAsync(force: true);
+        refresh.Click += async (_, _) => await RefreshLiveDropsFromButtonAsync();
         toolbar.Children.Add(refresh);
 
         _liveDropCount = new TextBlock
@@ -1328,6 +1328,28 @@ public partial class MainWindow
     {
         // Existing Overview shortcuts lead to distinct screens, not a combined feed.
         await NavigateCleanAsync(filter == "Roblox Limiteds" ? "OfficialDrops" : "UgcDrops");
+    }
+
+    private async Task RefreshLiveDropsFromButtonAsync()
+    {
+        if (_liveDropScope == "UGC" && _liveDropTypeFilter?.SelectedItem?.ToString() != "Animation Packs" &&
+            UgcScanWaitReason(_ugcScanSchedule, DateTimeOffset.UtcNow) is { } reason)
+        {
+            if (_liveDropStatus is not null) _liveDropStatus.Text = reason;
+            return;
+        }
+        await RefreshLiveDropsAsync(force: true);
+    }
+
+    internal static string? UgcScanWaitReason(UgcContinuousScanSchedule schedule, DateTimeOffset now)
+    {
+        if (schedule.IsStopped) return "UGC scanning is stopped.";
+        if (schedule.IsRunning) return "UGC scan is already running · results will update when it finishes.";
+        var next = schedule.NextAttemptAtUtc;
+        if (now >= next) return null;
+        var seconds = Math.Max(1, (int)Math.Ceiling((next - now).TotalSeconds));
+        return $"Next UGC scan at {next.ToLocalTime():h:mm:ss tt} (in {seconds}s) · " +
+            "waiting keeps Roblox request limits safe.";
     }
 
     private async Task RefreshLiveDropsAsync(bool force)

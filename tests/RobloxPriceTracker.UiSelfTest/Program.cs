@@ -20,6 +20,7 @@ internal static class Program
         TestRestoredIndex();
         TestDisposeDuringInitialize();
         TestUgcHunterRetryAfterDate();
+        TestUgcScanWaitReason();
         TestStockSortAndItemHitTargets();
         TestPolishedUiPreferences();
         var grid = MainWindow.CreateLiveDropGrid();
@@ -233,6 +234,28 @@ internal static class Program
             Console.WriteLine("PASS UGC Hunter retry: HTTP-date Retry-After controls the retry delay.");
         }
         finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private static void TestUgcScanWaitReason()
+    {
+        var now = new DateTimeOffset(2026, 12, 18, 13, 0, 0, TimeSpan.Zero);
+        var schedule = new UgcContinuousScanSchedule();
+        Require(MainWindow.UgcScanWaitReason(schedule, now) is null, "A fresh scan schedule can start.");
+        Require(schedule.TryBegin(now), "The first scan can start.");
+        var running = MainWindow.UgcScanWaitReason(schedule, now.AddSeconds(5));
+        Require(running is not null && running.Contains("already running", StringComparison.Ordinal),
+            "A running scan explains why Refresh cannot start another scan.");
+        schedule.Finish(now.AddSeconds(20), UgcContinuousScanSchedule.Outcome.Complete);
+        var waiting = MainWindow.UgcScanWaitReason(schedule, now.AddSeconds(21));
+        Require(waiting is not null && waiting.Contains("Next UGC scan at", StringComparison.Ordinal) &&
+            waiting.Contains("Roblox request limits", StringComparison.Ordinal),
+            "A waiting refresh shows the next scan time and the rate-limit reason.");
+        Require(MainWindow.UgcScanWaitReason(schedule, now.AddMinutes(1)) is null,
+            "A due scan is allowed to start.");
+        schedule.Stop();
+        Require(MainWindow.UgcScanWaitReason(schedule, now.AddMinutes(2)) == "UGC scanning is stopped.",
+            "A stopped scanner explains why Refresh does nothing.");
+        Console.WriteLine("PASS UGC refresh button: early clicks explain running, waiting and stopped scans.");
     }
 
     private static void TestDisposeDuringInitialize()
