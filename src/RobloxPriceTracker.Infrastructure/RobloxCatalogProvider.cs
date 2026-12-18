@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
 using RobloxPriceTracker.Core;
 
@@ -219,19 +220,13 @@ public sealed class RobloxCatalogProvider : IMarketProvider
 
     private TimeSpan? GetRetryAfter(HttpResponseMessage response)
     {
-        var retry = response.Headers.RetryAfter;
-        if (retry?.Delta is { } delta && delta > TimeSpan.Zero)
-        {
-            return delta;
-        }
-
-        if (retry?.Date is { } date)
-        {
-            var remaining = date - _timeProvider.GetUtcNow();
-            return remaining > TimeSpan.Zero ? remaining : TimeSpan.FromSeconds(1);
-        }
-
-        return null;
+        var headers = response.Headers.RetryAfter;
+        if (headers is null) return null;
+        var delay = RetryAfterHeader.GetDelay(response, _timeProvider.GetUtcNow());
+        if (delay is null) return null;
+        if (delay > TimeSpan.Zero) return delay;
+        // A past HTTP-date falls back to one second; a non-positive delay has no retry hint.
+        return headers.Date is not null ? TimeSpan.FromSeconds(1) : null;
     }
 
     public static HttpClient CreateDefaultHttpClient()
@@ -248,7 +243,11 @@ public sealed class RobloxCatalogProvider : IMarketProvider
         {
             Timeout = TimeSpan.FromSeconds(15)
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("RobloxPriceTracker/0.3.0 (+local desktop monitor)");
+        var version = Assembly.GetEntryAssembly()?.GetName().Version ??
+            typeof(RobloxCatalogProvider).Assembly.GetName().Version;
+        var versionText = version is null ? "unknown" :
+            $"{Math.Max(0, version.Major)}.{Math.Max(0, version.Minor)}.{Math.Max(0, version.Build)}";
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"RobloxPriceTracker/{versionText} (+local desktop monitor)");
         return client;
     }
 }

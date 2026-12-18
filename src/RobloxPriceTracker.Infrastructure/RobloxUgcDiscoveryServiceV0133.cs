@@ -1291,13 +1291,8 @@ public sealed class RobloxUgcDiscoveryService
 
     private TimeSpan? GetRetryAfter(HttpResponseMessage response)
     {
-        if (response.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero) return delta;
-        if (response.Headers.RetryAfter?.Date is { } date)
-        {
-            var remaining = date - _clock.GetUtcNow();
-            if (remaining > TimeSpan.Zero) return remaining;
-        }
-        return null;
+        var delay = RetryAfterHeader.GetDelay(response, _clock.GetUtcNow());
+        return delay > TimeSpan.Zero ? delay : null;
     }
 
     private DateTimeOffset RetryDeadline(TimeSpan delay)

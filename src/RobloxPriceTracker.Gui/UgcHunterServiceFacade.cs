@@ -25,12 +25,14 @@ public sealed class UgcHunterServiceFacade : IDisposable
     private readonly string _snapshotPath;
     private readonly SemaphoreSlim _initializeGate = new(1, 1);
     private readonly object _stateGate = new();
+    private readonly object _lifecycleGate = new();
 
     private UgcHunterMarketSnapshot? _cachedSnapshot;
     private Task<UgcHunterMarketSnapshot>? _refreshTask;
     private DateTimeOffset _lastLiveRefreshStartedUtc = DateTimeOffset.MinValue;
     private bool _initialized;
-    private bool _disposed;
+    private int _initializeUsers;
+    private volatile bool _disposed;
 
     public UgcHunterServiceFacade(UgcHunterService inner, AppLogger logger, string dataDirectory)
     {
@@ -42,45 +44,66 @@ public sealed class UgcHunterServiceFacade : IDisposable
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         if (_initialized) return;
-        await _initializeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        lock (_lifecycleGate)
+        {
+            ThrowIfDisposed();
+            _initializeUsers++;
+        }
         try
         {
-            if (_initialized) return;
-            await _inner.InitializeAsync(cancellationToken).ConfigureAwait(false);
-
+            await _initializeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var persisted = await SafeJsonStore.LoadWithRecoveryAsync<UgcHunterMarketSnapshot>(
-                    _snapshotPath,
-                    SnapshotJsonOptions,
-                    _logger,
-                    cancellationToken).ConfigureAwait(false);
-
-                if (persisted is not null)
-                {
-                    if (persisted.PriceIntegrityPolicyVersion == 7)
-                    {
-                        var rows = UgcSavedIndexPolicy.Merge([], persisted.Items, persisted.InvalidatedAssetIds,
-                            x => x.AssetId, x => x.ObservedAtUtc, CanIndex, DateTimeOffset.UtcNow)
-                            .Select(x => x with { IsSavedOnly = true }).ToArray();
-                        _cachedSnapshot = persisted with { Items = rows, IsIndexView = true };
-                    }
-                }
+                if (_initialized) return;
+                await InitializeCoreAsync(cancellationToken).ConfigureAwait(false);
+                _initialized = true;
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            finally
             {
-                throw;
+                _initializeGate.Release();
             }
-            catch (Exception ex)
-            {
-                _logger.Error($"UGC Hunter snapshot cache could not be loaded: {ex.Message}");
-            }
-
-            _initialized = true;
         }
         finally
         {
-            _initializeGate.Release();
+            ReleaseInitializationUse();
+        }
+    }
+
+    private async Task InitializeCoreAsync(CancellationToken cancellationToken)
+    {
+        await _inner.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var persisted = await SafeJsonStore.LoadWithRecoveryAsync<UgcHunterMarketSnapshot>(
+                _snapshotPath,
+                SnapshotJsonOptions,
+                _logger,
+                cancellationToken).ConfigureAwait(false);
+
+            if (persisted is not null && persisted.PriceIntegrityPolicyVersion == 7)
+            {
+                var rows = UgcSavedIndexPolicy.Merge([], persisted.Items, persisted.InvalidatedAssetIds,
+                    x => x.AssetId, x => x.ObservedAtUtc, CanIndex, DateTimeOffset.UtcNow)
+                    .Select(x => x with { IsSavedOnly = true }).ToArray();
+                _cachedSnapshot = persisted with { Items = rows, IsIndexView = true };
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Error($"UGC Hunter snapshot cache could not be loaded: {ex.Message}");
+        }
+    }
+
+    private void ReleaseInitializationUse()
+    {
+        lock (_lifecycleGate)
+        {
+            if (--_initializeUsers == 0 && _disposed)
+                _initializeGate.Dispose();
         }
     }
 
@@ -223,8 +246,14 @@ public sealed class UgcHunterServiceFacade : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _initializeGate.Dispose();
+        lock (_lifecycleGate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            // An in-flight InitializeAsync releases this gate after it finishes.
+            // Dispose it only when nobody can still wait on or release it.
+            if (_initializeUsers == 0)
+                _initializeGate.Dispose();
+        }
     }
 }

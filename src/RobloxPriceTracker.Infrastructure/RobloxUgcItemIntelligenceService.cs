@@ -401,7 +401,7 @@ public sealed class RobloxUgcItemIntelligenceService
                 var response = await SendCatalogDetailsWithCsrfAsync(ids, cancellationToken).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
-                    var retry = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(3);
+                    var retry = RetryAfterHeader.GetDelay(response, DateTimeOffset.UtcNow) ?? TimeSpan.FromSeconds(3);
                     response.Dispose();
                     if (attempt + 1 < MaxAttempts)
                     {
@@ -460,7 +460,7 @@ public sealed class RobloxUgcItemIntelligenceService
             var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                var retry = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(3);
+                var retry = RetryAfterHeader.GetDelay(response, DateTimeOffset.UtcNow) ?? TimeSpan.FromSeconds(3);
                 response.Dispose();
                 if (attempt + 1 < MaxAttempts)
                 {

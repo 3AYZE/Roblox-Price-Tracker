@@ -1,6 +1,7 @@
 using System.Windows;
 using System.IO;
 using System.Net.Http;
+using System.Reflection;
 using RobloxPriceTracker.Infrastructure;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -17,6 +18,8 @@ internal static class Program
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         TestRestoredIndex();
+        TestDisposeDuringInitialize();
+        TestUgcHunterRetryAfterDate();
         TestStockSortAndItemHitTargets();
         TestPolishedUiPreferences();
         var grid = MainWindow.CreateLiveDropGrid();
@@ -193,6 +196,83 @@ internal static class Program
             Console.WriteLine("PASS UGC index: restored offline as last-seen with official Roblox links.");
         }
         finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private static void TestUgcHunterRetryAfterDate()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "RPT-retry-date-wpf-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var calls = 0;
+            using var client = new HttpClient(new RetryDateHandler(() =>
+            {
+                calls++;
+                if (calls == 1)
+                {
+                    var limited = new HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
+                    limited.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(
+                        DateTimeOffset.UtcNow.AddSeconds(3));
+                    return Task.FromResult(limited);
+                }
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK));
+            }));
+            var logger = new AppLogger(Path.Combine(folder, "test.log"));
+            var service = new UgcHunterService(client, new RobloxThumbnailService(client), logger, folder);
+            var method = typeof(UgcHunterService).GetMethod(
+                "SendSearchRequestWithRetryAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var task = (Task<HttpResponseMessage>)method.Invoke(service,
+                new object[] { "https://example.test/retry", CancellationToken.None })!;
+            using var response = task.GetAwaiter().GetResult();
+            watch.Stop();
+            Require(response.StatusCode == System.Net.HttpStatusCode.OK && calls == 2,
+                "The retry reused the HTTP-date Retry-After value.");
+            Require(watch.Elapsed >= TimeSpan.FromSeconds(2),
+                "UGC Hunter waits for the HTTP-date delay instead of the numeric fallback.");
+            Console.WriteLine("PASS UGC Hunter retry: HTTP-date Retry-After controls the retry delay.");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private static void TestDisposeDuringInitialize()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "RPT-dispose-wpf-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using var client = new HttpClient(new NoNetwork());
+            var logger = new AppLogger(Path.Combine(folder, "test.log"));
+            var service = new UgcHunterService(client, new RobloxThumbnailService(client), logger, folder);
+            var facade = new UgcHunterServiceFacade(service, logger, folder);
+            var gate = (SemaphoreSlim)typeof(UgcHunterServiceFacade)
+                .GetField("_initializeGate", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(facade)!;
+            gate.Wait();
+            var initTask = facade.InitializeAsync();
+            Thread.Sleep(50);
+            Require(!initTask.IsCompleted, "Initialization is waiting on the occupied gate.");
+            facade.Dispose();
+            gate.Release();
+            initTask.GetAwaiter().GetResult();
+            facade.Dispose();
+            var threw = false;
+            try { facade.LoadIndexAsync().GetAwaiter().GetResult(); }
+            catch (ObjectDisposedException) { threw = true; }
+            Require(threw, "A disposed facade rejects new work.");
+            Console.WriteLine("PASS UGC facade dispose: an in-flight initialization finishes safely and later calls are rejected.");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    private sealed class RetryDateHandler : HttpMessageHandler
+    {
+        private readonly Func<Task<HttpResponseMessage>> _handler;
+
+        public RetryDateHandler(Func<Task<HttpResponseMessage>> handler) => _handler = handler;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken) => _handler();
     }
 
     private sealed class NoNetwork : HttpMessageHandler

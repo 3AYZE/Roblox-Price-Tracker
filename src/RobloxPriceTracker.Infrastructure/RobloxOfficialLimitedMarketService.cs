@@ -372,14 +372,10 @@ public sealed class RobloxOfficialLimitedMarketService
             // Roblox's explicit Retry-After, even when it exceeds UI timeouts.
             var now = DateTimeOffset.UtcNow;
             var minimum = now.AddMinutes(1);
-            var retryAt = minimum;
-            if (response.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero)
-            {
-                var maxDelay = DateTimeOffset.MaxValue - now;
-                retryAt = delta >= maxDelay ? DateTimeOffset.MaxValue : now.Add(delta);
-            }
-            else if (response.Headers.RetryAfter?.Date is { } date)
-                retryAt = date;
+            var delay = RetryAfterHeader.GetDelay(response, now);
+            var retryAt = delay is null ? minimum
+                : delay >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue
+                : now.Add(delay.Value);
             _catalogRetryAtUtc = retryAt > minimum ? retryAt : minimum;
             _logger.Info($"Official Limited discovery rate-limited; cooldown until {_catalogRetryAtUtc:O}.");
         }

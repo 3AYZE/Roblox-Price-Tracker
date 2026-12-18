@@ -259,7 +259,14 @@ public sealed class RobloxMarketplaceItemService
                 }
 
                 var resumeAt = DateTimeOffset.UtcNow.Add(retry);
-                Interlocked.Exchange(ref _cooldownUntilUtcTicks, resumeAt.UtcTicks);
+                var proposed = resumeAt.UtcTicks;
+                var previous = Interlocked.Read(ref _cooldownUntilUtcTicks);
+                while (proposed > previous)
+                {
+                    var observed = Interlocked.CompareExchange(ref _cooldownUntilUtcTicks, proposed, previous);
+                    if (observed == previous) break;
+                    previous = observed;
+                }
                 _logger.Info($"MarketplaceItemService.FetchAsync: HTTP 429 cooldown until {resumeAt:O}; " +
                     "creator stock will remain unverified until then.");
                 throw new HttpRequestException("Roblox Marketplace Items returned HTTP 429.", null, HttpStatusCode.TooManyRequests);

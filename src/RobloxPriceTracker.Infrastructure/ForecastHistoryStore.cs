@@ -202,13 +202,34 @@ public sealed class ForecastHistoryStore
             try
             {
                 await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 32 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                return await JsonSerializer.DeserializeAsync<State>(stream, _jsonOptions, cancellationToken).ConfigureAwait(false) ?? new State();
+                var state = await JsonSerializer.DeserializeAsync<State>(stream, _jsonOptions, cancellationToken).ConfigureAwait(false);
+                if (state is not null) return state;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch
             {
             }
+            // Keep an unreadable primary out of the save path so the next save
+            // cannot copy it over the readable backup before replacing the primary.
+            if (path == _path) QuarantineUnreadablePrimary();
         }
         return new State();
+    }
+
+    private void QuarantineUnreadablePrimary()
+    {
+        try
+        {
+            if (!File.Exists(_path)) return;
+            var quarantine = _path + ".corrupt-" + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff");
+            File.Move(_path, quarantine, overwrite: false);
+        }
+        catch
+        {
+        }
     }
 
     private async Task SaveUnsafeAsync(CancellationToken cancellationToken)

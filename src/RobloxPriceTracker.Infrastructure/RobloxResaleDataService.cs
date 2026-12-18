@@ -345,10 +345,12 @@ public sealed class RobloxResaleDataService
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 var now = DateTimeOffset.UtcNow;
-                var retry = response.Headers.RetryAfter;
-                var requested = retry?.Date ?? (retry?.Delta is { } delta && delta > TimeSpan.Zero
-                    ? (delta >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue : now.Add(delta))
-                    : now.AddMinutes(5));
+                var delay = RetryAfterHeader.GetDelay(response, now);
+                var fromDelta = response.Headers.RetryAfter?.Date is null;
+                var requested = delay is null || (fromDelta && delay <= TimeSpan.Zero)
+                    ? now.AddMinutes(5)
+                    : delay >= DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue
+                    : now.Add(delay.Value);
                 return unavailable with
                 {
                     RateLimited = true,

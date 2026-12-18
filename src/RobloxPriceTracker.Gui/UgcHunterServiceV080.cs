@@ -474,7 +474,7 @@ public sealed class UgcHunterService
             if (response.StatusCode != System.Net.HttpStatusCode.TooManyRequests || attempt == maxAttempts - 1)
                 return response;
 
-            var retryAfter = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMilliseconds(900);
+            var retryAfter = RetryAfterHeader.GetDelay(response, DateTimeOffset.UtcNow) ?? TimeSpan.FromMilliseconds(900);
             var delay = TimeSpan.FromMilliseconds(Math.Clamp(retryAfter.TotalMilliseconds, 500, 5000));
             response.Dispose();
             _logger.Info($"UGC Hunter rate limited by Roblox; retrying after {delay.TotalMilliseconds:N0} ms.");
