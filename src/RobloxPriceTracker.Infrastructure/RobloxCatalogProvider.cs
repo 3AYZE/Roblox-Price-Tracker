@@ -229,9 +229,9 @@ public sealed class RobloxCatalogProvider : IMarketProvider
         return headers.Date is not null ? TimeSpan.FromSeconds(1) : null;
     }
 
-    public static HttpClient CreateDefaultHttpClient()
+        public static HttpClient CreateDefaultHttpClient(HttpMessageHandler? handler = null)
     {
-        var handler = new SocketsHttpHandler
+        handler ??= new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
             ConnectTimeout = TimeSpan.FromSeconds(10),
@@ -243,6 +243,7 @@ public sealed class RobloxCatalogProvider : IMarketProvider
         {
             Timeout = TimeSpan.FromSeconds(15)
         };
+
         var version = Assembly.GetEntryAssembly()?.GetName().Version ??
             typeof(RobloxCatalogProvider).Assembly.GetName().Version;
         var versionText = version is null ? "unknown" :

@@ -20,8 +20,7 @@ internal static partial class Program
             foreach (var source in new[] { "Official", "UGC" })
             {
                 using var handler = new ProbeRequestCounter();
-                using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("RobloxPriceTracker/0.15.9");
+                using var client = RobloxCatalogProvider.CreateDefaultHttpClient(handler);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(130));
                 using var process = Process.GetCurrentProcess();
                 var cpuStart = process.TotalProcessorTime;
