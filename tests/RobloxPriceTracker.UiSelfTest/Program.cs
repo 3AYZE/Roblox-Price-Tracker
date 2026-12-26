@@ -21,6 +21,7 @@ internal static class Program
         TestDisposeDuringInitialize();
         TestUgcHunterRetryAfterDate();
         TestUgcScanWaitReason();
+        TestUgcSlowSalesItem();
         TestStockSortAndItemHitTargets();
         TestPolishedUiPreferences();
         var grid = MainWindow.CreateLiveDropGrid();
@@ -256,6 +257,46 @@ internal static class Program
         Require(MainWindow.UgcScanWaitReason(schedule, now.AddMinutes(2)) == "UGC scanning is stopped.",
             "A stopped scanner explains why Refresh does nothing.");
         Console.WriteLine("PASS UGC refresh button: early clicks explain running, waiting and stopped scans.");
+    }
+
+    private static void TestUgcSlowSalesItem()
+    {
+        var now = DateTimeOffset.UtcNow;
+        UgcHunterItem Item(long stock, bool hasSales, double sales7, double? sales30, int days) =>
+            new UgcHunterItem(9001, "Slow fixture", "Creator", 2, "Hair", null,
+                65, 1000 - stock, stock, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "Open", "", "", null,
+                0, 0, 0, [], [], now)
+            {
+                AssetType = 41, PrimaryMarketVerified = true, BuyingPriceCeiling = 65,
+                BuyingPriceClassification = UgcCategoryBuyingPricePolicy.Good,
+                PriceIntegrityClassification = UgcPriceIntegrityPolicy.Passed,
+                HasRecentResaleVolume = hasSales, SalesLast7d = sales7,
+                SalesLast30d = sales30 ?? 0, VerifiedCompletedResales30d = sales30,
+                ResaleVolumeEvidenceDays = days,
+                ResaleEvidenceAtUtc = hasSales ? now : null
+            };
+        Require(!Item(501, true, 35, 150, 30).PassesSlowSalesFilter, "501 stock at 5/day is hidden.");
+        Require(Item(500, true, 35, 150, 30).PassesSlowSalesFilter, "500 stock keeps 5/day visible.");
+        Require(Item(501, false, 0, null, 0).PassesSlowSalesFilter, "Missing sales evidence stays visible.");
+
+        var folder = Path.Combine(Path.GetTempPath(), "RPT-slow-sales-wpf-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using var client = new HttpClient(new NoNetwork());
+            var logger = new AppLogger(Path.Combine(folder, "test.log"));
+            var service = new UgcHunterService(client, new RobloxThumbnailService(client), logger, folder);
+            var prior = Item(501, true, 35, 150, 30);
+            service.SeedResaleEvidence([prior]);
+            var carried = service.ApplyCachedResaleEvidence(Item(501, false, 0, null, 0), now.AddMinutes(5));
+            Require(carried.HasRecentResaleVolume && carried.VerifiedCompletedResales30d == 150 &&
+                !carried.PassesSlowSalesFilter, "Recent resale evidence survives a stock-only scan.");
+            var expired = service.ApplyCachedResaleEvidence(Item(501, false, 0, null, 0), now.AddMinutes(31));
+            Require(!expired.HasRecentResaleVolume && expired.PassesSlowSalesFilter,
+                "Expired resale evidence is not reused.");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+        Console.WriteLine("PASS UGC slow sales: 501/500 stock boundary, missing data visibility and evidence carry-forward.");
     }
 
     private static void TestDisposeDuringInitialize()

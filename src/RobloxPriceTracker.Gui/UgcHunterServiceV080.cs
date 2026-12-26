@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace RobloxPriceTracker.Gui;
 
 /// <summary>
@@ -24,6 +26,8 @@ public sealed class UgcHunterService
     private const int MaxPagesPerScan = 3;
     private const int ResaleEnrichmentLimit = 8;
     private const int PreferredCandidateCount = 8;
+    private static readonly TimeSpan ResaleEvidenceLifetime = TimeSpan.FromMinutes(30);
+    private readonly ConcurrentDictionary<long, ResaleSalesEvidence> _resaleSalesEvidence = new();
     private readonly HttpClient _httpClient;
     private readonly RobloxUgcDiscoveryService _discoveryService;
     private readonly RobloxThumbnailService _thumbnailService;
@@ -50,6 +54,45 @@ public sealed class UgcHunterService
             Volatile.Write(ref _priorityAssetIds, new[] { assetId }
                 .Concat(_priorityAssetIds.Where(id => id != assetId)).Take(8).ToArray());
     }
+
+    internal void SeedResaleEvidence(IEnumerable<UgcHunterItem> rows)
+    {
+        foreach (var row in rows) RememberResaleEvidence(row);
+    }
+
+    private void RememberResaleEvidence(UgcHunterItem item)
+    {
+        if (item.AssetId <= 0 || item.ResaleEvidenceAtUtc is not { } observedAt) return;
+        _resaleSalesEvidence[item.AssetId] = new ResaleSalesEvidence(item.SalesLast7d,
+            item.SalesLast30d, item.HasRecentResaleVolume, item.VerifiedCompletedResales30d,
+            item.ResaleVolumeEvidenceDays, observedAt);
+    }
+
+    // Resale enrichment covers only a bounded set of assets per scan. Keep the
+    // latest verified sales evidence so other rows do not flip between hidden
+    // and visible on scans that did not request resale data again.
+    internal UgcHunterItem ApplyCachedResaleEvidence(UgcHunterItem item, DateTimeOffset now)
+    {
+        if (!_resaleSalesEvidence.TryGetValue(item.AssetId, out var evidence)) return item;
+        if (evidence.ObservedAtUtc > now || now - evidence.ObservedAtUtc > ResaleEvidenceLifetime)
+        {
+            _resaleSalesEvidence.TryRemove(item.AssetId, out _);
+            return item;
+        }
+        return item with
+        {
+            SalesLast7d = evidence.SalesLast7d,
+            SalesLast30d = evidence.SalesLast30d,
+            HasRecentResaleVolume = evidence.HasRecentResaleVolume,
+            VerifiedCompletedResales30d = evidence.VerifiedCompletedResales30d,
+            ResaleVolumeEvidenceDays = evidence.ResaleVolumeEvidenceDays,
+            ResaleEvidenceAtUtc = evidence.ObservedAtUtc
+        };
+    }
+
+    private sealed record ResaleSalesEvidence(double SalesLast7d, double SalesLast30d,
+        bool HasRecentResaleVolume, double? VerifiedCompletedResales30d,
+        int ResaleVolumeEvidenceDays, DateTimeOffset ObservedAtUtc);
 
     public UgcHunterService(HttpClient httpClient, RobloxThumbnailService thumbnailService, AppLogger logger, string dataDirectory, ScanDiagnostics? scanDiagnostics = null)
     {
@@ -158,7 +201,7 @@ public sealed class UgcHunterService
                 observations.RemoveAll(x => now - x.ObservedAtUtc > TimeSpan.FromHours(24));
                 if (observations.Count > 360) observations.RemoveRange(0, observations.Count - 360);
 
-                baseline.Add(Analyze(candidate, observations, null));
+                baseline.Add(ApplyCachedResaleEvidence(Analyze(candidate, observations, null), now));
             }
 
             await PersistLockedAsync(cancellationToken).ConfigureAwait(false);
@@ -187,13 +230,7 @@ public sealed class UgcHunterService
         var screened = baseline.Select(x => ApplyBuyingPrice(ApplyPriceIntegrity(x, now), now)).ToArray();
         if (progress is not null)
         {
-            var preview = screened.Select(x => x with
-            {
-                Recommendation = "DATA REVIEW",
-                HasRecentResaleVolume = false,
-                VerifiedCompletedResales30d = null,
-                ResaleVolumeEvidenceDays = 0
-            }).ToArray();
+            var preview = screened.Select(x => x with { Recommendation = "DATA REVIEW" }).ToArray();
             progress.Report(new UgcHunterMarketSnapshot(preview,
                 new UgcMarketState("SCANNING", preview.Length, 0, 0, "Loading resale evidence…"), now)
             {
@@ -408,7 +445,9 @@ public sealed class UgcHunterService
                 var collectibleId = market.CollectibleItemId ?? item.CollectibleItemId;
                 if (!string.IsNullOrWhiteSpace(collectibleId))
                     book = await _resellerDataService.GetAsync(item.AssetId, collectibleId, cancellationToken).ConfigureAwait(false);
-                return ApplyResaleEvidence(item, market, book);
+                var updated = ApplyResaleEvidence(item, market, book);
+                RememberResaleEvidence(updated);
+                return updated;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -686,6 +725,7 @@ public sealed class UgcHunterService
             VerifiedCompletedResales30d = VerifiedResales30d(market),
             ResaleVolumeEvidenceDays = RelevantResaleVolumePoints30d(market)
                 .Select(x => x.Date.UtcDateTime.Date).Distinct().Count(),
+            ResaleEvidenceAtUtc = DateTimeOffset.UtcNow,
             VerifiedDailyAverageResaleMedian30d = VerifiedDailyResalePriceMedian30d(market),
             ResalePriceEvidenceDays = RelevantDailyPricePoints30d(market).Length,
             LiquidityLabel = score.LiquidityLabel,
@@ -759,6 +799,7 @@ public sealed class UgcHunterService
             SalesLast7d = market?.SalesLast7d ?? 0,
             SalesLast30d = market is null ? 0 : SalesLast30d(market),
             HasRecentResaleVolume = market?.HasSalesSeries == true,
+            ResaleEvidenceAtUtc = market is null ? null : DateTimeOffset.UtcNow,
             LiquidityLabel = score.LiquidityLabel,
             Recommendation = score.Recommendation,
             HasLiveResaleMarket = market?.IsAvailable == true || book?.IsAvailable == true,
@@ -1075,6 +1116,7 @@ public sealed record UgcHunterItem(
     public double? VerifiedCreatorPriceMultiple { get; init; }
     public double? VerifiedCompletedResales30d { get; init; }
     public int ResaleVolumeEvidenceDays { get; init; }
+    public DateTimeOffset? ResaleEvidenceAtUtc { get; init; }
     public double? VerifiedDailyAverageResaleMedian30d { get; init; }
     public int ResalePriceEvidenceDays { get; init; }
     public bool IsExcludedPriceDistortion => PriceIntegrityClassification == UgcPriceIntegrityPolicy.Excluded;
@@ -1087,13 +1129,16 @@ public sealed record UgcHunterItem(
         UgcActiveStockPolicy.IsWithinScannerAge(CreatedAtUtc, DateTimeOffset.UtcNow);
     public bool MeetsScannerStockAndAge => CanShowStockAndAge(includeEarlier: false);
     public bool MeetsScannerPriceAndStock => MeetsScannerStockAndAge && HasScannerBuyingPrice;
+    public bool PassesSlowSalesFilter => UgcSlowSalesPolicy.IsVisible(
+        HasRecentResaleVolume, SalesLast7d, VerifiedCompletedResales30d,
+        ResaleVolumeEvidenceDays, UnitsAvailable);
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsSavedOnly { get; init; }
     public bool IsLiveScannerEligible => !IsSavedOnly && MeetsScannerPriceAndStock &&
         UgcActiveStockPolicy.IsActiveSnapshot(PrimaryMarketVerified, UnitsAvailable, Price,
             ObservedAtUtc, DateTimeOffset.UtcNow);
     public bool StockOnlyRecheck { get; init; }
-    public bool IsQualifiedOpportunity => !StockOnlyRecheck && IsLiveScannerEligible && UgcQualifiedOpportunityPolicy.Evaluate(
+    public bool IsQualifiedOpportunity => !StockOnlyRecheck && IsLiveScannerEligible && PassesSlowSalesFilter && UgcQualifiedOpportunityPolicy.Evaluate(
         new UgcQualifiedOpportunityPolicy.Evidence(
             PrimaryMarketVerified, ObservedAtUtc, Price, UnitsAvailable, TotalSupply,
             ObservationCount, VelocityPerMinute, HasRecentResaleVolume,

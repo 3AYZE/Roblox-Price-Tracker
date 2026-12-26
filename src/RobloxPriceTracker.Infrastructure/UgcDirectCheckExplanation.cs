@@ -3,7 +3,8 @@ namespace RobloxPriceTracker.Infrastructure;
 public static class UgcDirectCheckExplanation
 {
     public static string? ScannerFilterReason(int price, int? ceiling, int? earlierPrice, bool passesPrice,
-        long? remaining, long? total, bool includeEarlier, DateTimeOffset? createdAt, DateTimeOffset now)
+        long? remaining, long? total, bool includeEarlier, DateTimeOffset? createdAt, DateTimeOffset now,
+        bool passesSlowSalesRule = true)
     {
         if (!passesPrice)
         {
@@ -23,6 +24,9 @@ public static class UgcDirectCheckExplanation
             return remaining is > 0 && remaining <= total && !includeEarlier
                 ? "Under 50% sold. Enable Include under 50% sold to view it."
                 : "No eligible original creator stock.";
+        if (!passesSlowSalesRule)
+            return $"Sells {UgcSlowSalesPolicy.MaximumSlowSalesPerDay:0.#} or fewer units per day " +
+                $"with more than {UgcSlowSalesPolicy.LowStockException:N0} original units left.";
         return null;
     }
 }

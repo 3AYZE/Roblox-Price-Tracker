@@ -1056,7 +1056,8 @@ public partial class MainWindow
         // No search, sort or maximum-price setting may bypass buying protection.
         // Unpriced animation bundles remain in their dedicated research filter.
         if (row.Ugc is { } ugc && (!UgcSavedIndexPolicy.IsRetained(ugc.ObservedAtUtc, DateTimeOffset.UtcNow) ||
-            !row.IsAffordableListing || !ugc.CanShowStockAndAge(includeEarlier)))
+            !row.IsAffordableListing || !ugc.CanShowStockAndAge(includeEarlier) ||
+            !ugc.PassesSlowSalesFilter))
             return false;
         if (row.IsBundle && filter != "Animation Packs") return false;
 
@@ -1253,7 +1254,8 @@ public partial class MainWindow
             return "Last checked stock has expired. Current price and availability are unknown.";
         var rule = UgcDirectCheckExplanation.ScannerFilterReason(item.Price, item.BuyingPriceCeiling,
             item.EarlierLowerVerifiedOriginalPrice, item.HasScannerBuyingPrice, item.UnitsAvailable,
-            item.TotalSupply, _ugcShowEarlier?.IsChecked == true, item.CreatedAtUtc, DateTimeOffset.UtcNow);
+            item.TotalSupply, _ugcShowEarlier?.IsChecked == true, item.CreatedAtUtc, DateTimeOffset.UtcNow,
+            item.PassesSlowSalesFilter);
         if (rule is not null) return rule;
         if (!visible)
         {

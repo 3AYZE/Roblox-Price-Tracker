@@ -85,6 +85,7 @@ public sealed class UgcHunterServiceFacade : IDisposable
                 var rows = UgcSavedIndexPolicy.Merge([], persisted.Items, persisted.InvalidatedAssetIds,
                     x => x.AssetId, x => x.ObservedAtUtc, CanIndex, DateTimeOffset.UtcNow)
                     .Select(x => x with { IsSavedOnly = true }).ToArray();
+                _inner.SeedResaleEvidence(rows);
                 _cachedSnapshot = persisted with { Items = rows, IsIndexView = true };
             }
         }
